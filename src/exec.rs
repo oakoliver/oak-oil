@@ -108,18 +108,11 @@ pub fn run(plan: &Plan, ctx: &Ctx, jobs: usize) -> Result<Stats, ExecError> {
             restored_runs.push(dir.clone());
         }
     }
-    // `build/<pkg>-<id>` → package name, to pair a run dir with the unit(s)
-    // compiling its build script. With `--target`, scripts are compiled in
-    // the host profile dir and run in the target's, so only the name matches.
-    let pkg_of = |p: &std::path::Path| {
-        Some(
-            p.file_name()?
-                .to_string_lossy()
-                .rsplit_once('-')?
-                .0
-                .to_string(),
-        )
-    };
+    // `build/<pkg>-<id>` or `build/<pkg>/<id>/{out,run}` → package name, to
+    // pair a run dir with the unit(s) compiling its build script. With
+    // `--target`, scripts are compiled in the host profile dir and run in the
+    // target's, so only the name matches.
+    let pkg_of = crate::cargo_msgs::pkg_of_dir;
     let mut script_units: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, r) in recs.iter().enumerate() {
         if r.key.starts_with("build_script_")

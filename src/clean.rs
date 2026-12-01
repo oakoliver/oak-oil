@@ -184,7 +184,7 @@ fn live_units(
             // an uplifted binary or example: its original in deps/ or examples/
             // has the same size and mtime
             let index = by_stat.entry(profile.clone()).or_insert_with(|| {
-                ["deps", "examples"]
+                let mut m: HashMap<(u64, i64, i64), String> = ["deps", "examples"]
                     .iter()
                     .flat_map(|d| fs::read_dir(profile.join(d)).into_iter().flatten())
                     .filter_map(Result::ok)
@@ -192,7 +192,21 @@ fn live_units(
                         let id = unit_id(&e.file_name().to_string_lossy())?.to_string();
                         Some((stat_key(&e.path())?, id))
                     })
-                    .collect()
+                    .collect();
+                // Cargo 1.100: `build/<pkg>/<id>/out/<name>`, no id in the name
+                for (unit, id) in per_unit_dirs(&profile) {
+                    let files = fs::read_dir(unit.join("out")).into_iter().flatten();
+                    for e in files.filter_map(Result::ok) {
+                        let name = e.file_name().to_string_lossy().to_string();
+                        let linked = ![".o", ".d", ".rlib", ".rmeta"]
+                            .iter()
+                            .any(|x| name.ends_with(x));
+                        if linked && let Some(k) = stat_key(&e.path()) {
+                            m.insert(k, id.clone());
+                        }
+                    }
+                }
+                m
             });
             let mut found = false;
             for f in &a.filenames {
@@ -205,17 +219,17 @@ fn live_units(
             // the target, the safe side
             if !found {
                 for d in fingerprint_dirs_by_target(&profile, &a.target_name) {
-                    if let Some(id) = d
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .and_then(|n| n.rsplit_once('-'))
-                    {
-                        live.insert((profile.clone(), id.1.to_string()));
+                    if let Some(id) = crate::cargo_msgs::fingerprint_dir_id(&d) {
+                        live.insert((profile.clone(), id));
                     }
                 }
             }
         }
         for d in &report.run_dirs {
+            if let Some((profile, _, id)) = d.parent().and_then(crate::cargo_msgs::unit_dir) {
+                live.insert((profile, id));
+                continue;
+            }
             if let (Some(profile), Some(id)) = (
                 d.parent().and_then(Path::parent),
                 d.file_name()
@@ -238,6 +252,27 @@ fn live_units(
     Ok((live, compiled))
 }
 
+/// Cargo 1.100's unit dirs of a profile, `build/<pkg>/<id>`, with their id.
+fn per_unit_dirs(profile: &Path) -> Vec<(PathBuf, String)> {
+    let mut v = Vec::new();
+    for pkg in fs::read_dir(profile.join("build"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+    {
+        for u in fs::read_dir(pkg.path())
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+        {
+            if let Some((_, _, id)) = crate::cargo_msgs::unit_dir(&u.path()) {
+                v.push((u.path(), id));
+            }
+        }
+    }
+    v
+}
+
 /// `<name>-<16 hex>` (optionally `lib` prefix and extensions) → id.
 fn unit_id(name: &str) -> Option<&str> {
     let stem = name.split('.').next()?;
@@ -252,6 +287,12 @@ fn find_residue(
 ) -> io::Result<Residue> {
     let mut r = Residue::default();
     for prof in profiles {
+        // Cargo 1.100: one dir per unit, `build/<pkg>/<id>`
+        for (unit, id) in per_unit_dirs(prof) {
+            if !live.contains(&(prof.clone(), id)) {
+                r.stale_units.push(unit);
+            }
+        }
         for sub in ["deps", "build", ".fingerprint", "examples"] {
             let Ok(rd) = fs::read_dir(prof.join(sub)) else {
                 continue;

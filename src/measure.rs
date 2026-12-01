@@ -294,6 +294,17 @@ fn classify(rel: &Path) -> (Kind, String) {
             "d" => Kind::DepInfo,
             _ => Kind::DepsOther,
         },
+        // Cargo 1.100: `build/<pkg>/<id>/{out,fingerprint,run}`
+        Some("build") if comps.get(idx + 4).is_some() && comps.get(idx + 3) == Some(&"out") => {
+            match ext {
+                "rlib" => Kind::Rlib,
+                "rmeta" => Kind::Rmeta,
+                "o" => Kind::Objects,
+                "d" => Kind::DepInfo,
+                _ => Kind::DepsOther,
+            }
+        }
+        Some("build") if comps.get(idx + 3) == Some(&"fingerprint") => Kind::Fingerprint,
         Some("build") => Kind::BuildScripts,
         Some(".fingerprint") => Kind::Fingerprint,
         Some("examples") => Kind::DepsOther,

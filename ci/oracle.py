@@ -28,8 +28,19 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Cargo's own caches and Oak Oil's state: not build outputs.
-SKIP = (".rustc_info.json", "oakoil/", ".fingerprint/", "/incremental/", ".cargo-lock")
+# Cargo's own caches, locks and fingerprints, and Oak Oil's state: not build
+# outputs. Fingerprints are `.fingerprint/<pkg>-<id>/` before Cargo 1.100
+# and `build/<pkg>/<id>/fingerprint/` since; 1.99 added two lock files.
+SKIP = (
+    ".rustc_info.json",
+    "oakoil/",
+    ".fingerprint/",
+    "/fingerprint/",
+    "/incremental/",
+    ".cargo-lock",
+    ".cargo-build-lock",
+    ".cargo-artifact-lock",
+)
 
 
 def run(cmd, cwd, env, check=True):
