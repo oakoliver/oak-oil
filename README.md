@@ -25,6 +25,12 @@ byte-identical to what stock Cargo would produce.
 | `cargo oil gc [--max-age-days N] [--max-size SIZE] [--dry-run]` | Trims the store: objects unused for 30 days, then least recently used until it fits 40 GiB (90% of it once exceeded). Also runs after builds: once a day, and as soon as the store passes the limit. |
 | `cargo oil wait-store` | Waits for background store writes to finish. |
 
+Every `build` and `test`, and every background store write after one,
+appends a line to `target/oakoil/stats.jsonl`: wall time, units fresh,
+restored and compiled, bytes restored and stored, CPU and disk IO
+(`OAKOIL_STATS=off` disables it). `lab/compare.py` uses it to compare
+versions on real workspaces.
+
 ## Results
 
 Median of 3, stock Cargo and Oak Oil alternating, same machine and settings,

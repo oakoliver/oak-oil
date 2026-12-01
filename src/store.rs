@@ -48,6 +48,10 @@ pub struct Store {
     root: PathBuf,
     /// Bytes of new blobs this process stored, for `gc::auto`.
     added: AtomicU64,
+    /// Bytes this process copied (cloned) out of the store into target dirs.
+    restored: AtomicU64,
+    /// Bytes this process copied into the store (before deduplication).
+    copied: AtomicU64,
 }
 
 /// Files below this size are not linked to blobs: they take a block either
@@ -139,6 +143,8 @@ impl Store {
         Ok(Store {
             root,
             added: AtomicU64::new(0),
+            restored: AtomicU64::new(0),
+            copied: AtomicU64::new(0),
         })
     }
 
@@ -149,6 +155,20 @@ impl Store {
     /// Bytes of new blobs stored by this process so far.
     pub fn added(&self) -> u64 {
         self.added.load(Ordering::Relaxed)
+    }
+
+    /// Bytes restored from the store into target dirs by this process.
+    pub fn restored(&self) -> u64 {
+        self.restored.load(Ordering::Relaxed)
+    }
+
+    /// Bytes copied into the store by this process, before deduplication.
+    pub fn copied(&self) -> u64 {
+        self.copied.load(Ordering::Relaxed)
+    }
+
+    fn count_restored(&self, n: u64) {
+        self.restored.fetch_add(n, Ordering::Relaxed);
     }
 
     /// Link the files of a new object (still in `tmp`) to blobs; each must
@@ -245,7 +265,7 @@ impl Store {
             if name.ends_with(".d") {
                 fs::write(&dst, denorm(&fs::read_to_string(obj.join(name))?, target))?;
             } else {
-                fs::copy(obj.join(name), &dst)?;
+                self.count_restored(fs::copy(obj.join(name), &dst)?);
                 File::options().write(true).open(&dst)?.set_modified(now)?;
                 hc.seed(&dst, h);
             }
@@ -337,7 +357,8 @@ impl Store {
                         fs::write(tmp.join(&name), norm(&fs::read_to_string(p)?, target))?;
                         files.push((name, String::new()));
                     } else {
-                        fs::copy(p, tmp.join(&name))?;
+                        let n = fs::copy(p, tmp.join(&name))?;
+                        self.copied.fetch_add(n, Ordering::Relaxed);
                         files.push((name, hc.get(p)?));
                     }
                     unchanged(p)?;
@@ -404,7 +425,8 @@ impl Store {
             for rel in &files {
                 let dst = tmp.join("tree").join(rel);
                 fs::create_dir_all(dst.parent().unwrap())?;
-                fs::copy(dir.join(rel), dst)?;
+                let n = fs::copy(dir.join(rel), dst)?;
+                self.copied.fetch_add(n, Ordering::Relaxed);
             }
             fs::create_dir_all(&tmp)?;
             fs::write(tmp.join("tree.json"), serde_json::to_vec(&listing)?)?;
@@ -439,7 +461,7 @@ impl Store {
             let dst = dir.join(rel);
             fs::create_dir_all(dst.parent().unwrap())?;
             let _ = fs::remove_file(&dst);
-            fs::copy(src.join("tree").join(rel), &dst)?;
+            self.count_restored(fs::copy(src.join("tree").join(rel), &dst)?);
             File::options().write(true).open(&dst)?.set_modified(now)?;
         }
         self.touch(obj);
@@ -460,7 +482,7 @@ impl Store {
                 continue;
             }
             fs::create_dir_all(dst.parent().unwrap())?;
-            fs::copy(src.join("tree").join(rel), &dst)?;
+            self.count_restored(fs::copy(src.join("tree").join(rel), &dst)?);
             File::options().write(true).open(&dst)?.set_modified(now)?;
         }
         self.touch(obj);
@@ -497,6 +519,8 @@ mod tests {
         let store = Store {
             root,
             added: AtomicU64::new(0),
+            restored: AtomicU64::new(0),
+            copied: AtomicU64::new(0),
         };
         let out = base.join("out");
         fs::create_dir_all(&out).unwrap();
@@ -549,6 +573,8 @@ mod tests {
         let store = Store {
             root: base.join("store"),
             added: AtomicU64::new(0),
+            restored: AtomicU64::new(0),
+            copied: AtomicU64::new(0),
         };
         for d in ["objects", "manifests", "tmp", "blobs"] {
             fs::create_dir_all(store.root.join(d)).unwrap();

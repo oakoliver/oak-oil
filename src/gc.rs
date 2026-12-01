@@ -158,9 +158,10 @@ const LOCK: &str = "gc.lock";
 /// Automatic GC after a background store write: once a day, and as soon as
 /// the store (its size after the last run plus what was stored since) passes
 /// the size limit. `OAKOIL_GC=off` disables it.
-pub fn auto(store_root: &Path, added: u64) {
+/// Returns the run's report and duration when it ran.
+pub fn auto(store_root: &Path, added: u64) -> Option<(Report, f64)> {
     if std::env::var("OAKOIL_GC").is_ok_and(|v| v == "off") {
-        return;
+        return None;
     }
     if added > 0
         && let Ok(mut f) = fs::OpenOptions::new()
@@ -173,7 +174,7 @@ pub fn auto(store_root: &Path, added: u64) {
     }
     let limits = Limits::from_env();
     if !due(store_root, &limits, SystemTime::now()) {
-        return;
+        return None;
     }
     // One run at a time; a lock older than an hour was left by a crash.
     let lock = store_root.join(LOCK);
@@ -191,9 +192,31 @@ pub fn auto(store_root: &Path, added: u64) {
         .open(&lock)
         .is_ok()
     {
-        let _ = run(store_root, &limits, false);
+        let t0 = std::time::Instant::now();
+        let r = run(store_root, &limits, false).ok();
         let _ = fs::remove_file(&lock);
+        return r.map(|r| (r, t0.elapsed().as_secs_f64()));
     }
+    None
+}
+
+/// The store's size as `auto` sees it: after the last run plus what was
+/// stored since. `None` before the first run of this version.
+pub fn size_estimate(store_root: &Path) -> Option<u64> {
+    let after_last = fs::read_to_string(store_root.join(LAST_RUN))
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    Some(after_last + ingested(store_root))
+}
+
+fn ingested(store_root: &Path) -> u64 {
+    fs::read_to_string(store_root.join(INGESTED))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().parse::<u64>().ok())
+        .sum()
 }
 
 fn due(store_root: &Path, limits: &Limits, now: SystemTime) -> bool {
@@ -214,12 +237,7 @@ fn due(store_root: &Path, limits: &Limits, now: SystemTime) -> bool {
     else {
         return true;
     };
-    let since: u64 = fs::read_to_string(store_root.join(INGESTED))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.trim().parse::<u64>().ok())
-        .sum();
-    after_last.saturating_add(since) > limits.max_bytes
+    after_last.saturating_add(ingested(store_root)) > limits.max_bytes
 }
 
 /// Objects stored before blobs existed: link their files to blobs once.

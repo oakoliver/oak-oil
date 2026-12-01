@@ -57,7 +57,13 @@ pub fn run(argv: Vec<String>) -> ExitCode {
         Ok((outcome, outputs)) => {
             rec.outputs = outputs;
             let _ = save_record(&target, &rec);
-            log(&target, &rec.key, outcome, t0.elapsed().as_secs_f64());
+            log(
+                &target,
+                &rec.key,
+                outcome,
+                t0.elapsed().as_secs_f64(),
+                ctx.store.restored(),
+            );
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -72,7 +78,8 @@ pub fn run(argv: Vec<String>) -> ExitCode {
     }
 }
 
-fn log(target: &std::path::Path, key: &str, outcome: Outcome, secs: f64) {
+/// One line per unit: key, outcome, seconds, phase times, bytes restored.
+fn log(target: &std::path::Path, key: &str, outcome: Outcome, secs: f64, restored: u64) {
     if let Ok(mut f) = OpenOptions::new()
         .create(true)
         .append(true)
@@ -81,7 +88,7 @@ fn log(target: &std::path::Path, key: &str, outcome: Outcome, secs: f64) {
         let p = crate::unit::PHASES.with(|p| p.get());
         let _ = writeln!(
             f,
-            "{key}\t{outcome:?}\t{secs:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}",
+            "{key}\t{outcome:?}\t{secs:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{restored}",
             p[0], p[1], p[2], p[3], p[4]
         );
     }
