@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! `cargo oil` — Oak Oil: lean, fast Rust builds.
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -43,8 +46,9 @@ Usage:
       --other-dirs also removes dirs in target/ no command uses.
   cargo oil gc [--max-age-days N] [--max-size SIZE] [--dry-run]
       Trim the store (~/.oakoil): objects unused for N days (default 30),
-      then least recently used until it fits SIZE (default 40G). Also runs
-      after builds, at most once a day (OAKOIL_GC=off disables it).
+      then least recently used until it fits SIZE (default 40G; 90% of it
+      once exceeded). Also runs after builds: daily, and as soon as the store
+      passes SIZE (OAKOIL_GC=off disables it).
   cargo oil measure [--root DIR]... [--out DIR] [--stale-days N] [--samples N] [--threads N]
       Phase 0: bytes per pain in every Cargo target dir under the roots.";
 

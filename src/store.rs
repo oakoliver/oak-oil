@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! The content-addressed store under `~/.oakoil` (or `$OAKOIL_HOME`).
 //!
 //! Two levels, like a compiler cache:
@@ -5,15 +8,22 @@
 //!   contents (the manifest key), the source files and env vars a past compile
 //!   read and their hashes then. Several entries per key, one per source state.
 //! - `objects/<obj>/`: the outputs of that compile, stored once.
+//! - `blobs/<blake3>`: file contents. Object files of 4 KiB and more are hard
+//!   links to their blob, so the same bytes stored by several objects (one
+//!   crate built in several projects or worktrees) take disk once, on every
+//!   filesystem. Store files are never written in place; restores copy
+//!   (clone) them out.
 //!
 //! Paths inside the target dir are stored as `{T}` so units whose artifacts
 //! hold no target path can be shared across projects.
 
-use crate::hashing::{HashCache, hash_bytes};
+use crate::hashing::{HashCache, hash_bytes, hash_file};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 pub const TARGET_TOKEN: &str = "{T}";
@@ -36,6 +46,76 @@ pub struct Entry {
 
 pub struct Store {
     root: PathBuf,
+    /// Bytes of new blobs this process stored, for `gc::auto`.
+    added: AtomicU64,
+}
+
+/// Files below this size are not linked to blobs: they take a block either
+/// way, and a few small files (empty ones) are in almost every object, more
+/// than ext4's 65,000 links per inode.
+const BLOB_MIN: u64 = 4096;
+
+/// Written into an object dir once its files are linked to blobs.
+pub const DEDUP_MARK: &str = ".blobs";
+
+pub fn blob_path(root: &Path, hash: &str) -> PathBuf {
+    root.join("blobs").join(shard(hash)).join(hash)
+}
+
+/// Replace `p` (a file in the store) by a hard link to its blob, creating the
+/// blob from `p` when it is new. With `expect`, the file must hash to it (the
+/// hash its entry will list), or nothing changes and `InvalidData` is
+/// returned. Returns the bytes of a new blob (0 when the blob existed or the
+/// file is too small). A file that cannot take another link stays as is.
+pub fn link_blob(root: &Path, p: &Path, expect: Option<&str>) -> io::Result<u64> {
+    let md = fs::symlink_metadata(p)?;
+    if !md.is_file() || md.nlink() > 1 || md.len() < BLOB_MIN {
+        return Ok(0);
+    }
+    let h = hash_file(p)?;
+    if expect.is_some_and(|e| e != h) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} changed while it was stored", p.display()),
+        ));
+    }
+    let blob = blob_path(root, &h);
+    fs::create_dir_all(blob.parent().unwrap())?;
+    match fs::hard_link(p, &blob) {
+        Ok(()) => Ok(md.blocks() * 512),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            let name = p.file_name().unwrap().to_string_lossy();
+            let tmp = p.with_file_name(format!(".{name}.{}.link", std::process::id()));
+            let _ = fs::remove_file(&tmp);
+            match fs::hard_link(&blob, &tmp) {
+                Ok(()) => fs::rename(&tmp, p).map(|()| 0),
+                Err(e) if e.raw_os_error() == Some(libc::EMLINK) => Ok(0),
+                Err(e) => Err(e),
+            }
+        }
+        Err(e) if e.raw_os_error() == Some(libc::EMLINK) => Ok(0),
+        Err(e) => Err(e),
+    }
+}
+
+/// Link every file of an object dir to its blob (objects stored before
+/// blobs existed), keeping the dir's mtime: `gc` reads it as the store time.
+/// Returns the bytes of new blobs.
+pub fn dedup_object(root: &Path, dir: &Path) -> io::Result<u64> {
+    let mtime = fs::metadata(dir)?.modified()?;
+    let mut files = Vec::new();
+    collect_files(dir, dir, &mut files)?;
+    let mut added = 0;
+    for rel in files {
+        let name = rel.to_string_lossy();
+        if name == ".last-use" || name == DEDUP_MARK {
+            continue;
+        }
+        added += link_blob(root, &dir.join(&rel), None)?;
+    }
+    fs::write(dir.join(DEDUP_MARK), b"")?;
+    File::open(dir)?.set_modified(mtime)?;
+    Ok(added)
 }
 
 pub fn norm(s: &str, target: &str) -> String {
@@ -53,14 +133,34 @@ impl Store {
             .unwrap_or_else(|| {
                 PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".oakoil")
             });
-        for d in ["objects", "manifests", "tmp"] {
+        for d in ["objects", "manifests", "tmp", "blobs"] {
             fs::create_dir_all(root.join(d))?;
         }
-        Ok(Store { root })
+        Ok(Store {
+            root,
+            added: AtomicU64::new(0),
+        })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Bytes of new blobs stored by this process so far.
+    pub fn added(&self) -> u64 {
+        self.added.load(Ordering::Relaxed)
+    }
+
+    /// Link the files of a new object (still in `tmp`) to blobs; each must
+    /// hash to what its entry lists.
+    fn link_new_object(&self, dir: &Path, listed: &[(String, String)]) -> io::Result<()> {
+        let mut added = 0;
+        for (rel, h) in listed {
+            added += link_blob(&self.root, &dir.join(rel), Some(h))?;
+        }
+        fs::write(dir.join(DEDUP_MARK), b"")?;
+        self.added.fetch_add(added, Ordering::Relaxed);
+        Ok(())
     }
 
     fn manifest_dir(&self, mkey: &str) -> PathBuf {
@@ -244,7 +344,22 @@ impl Store {
                 }
                 Ok(())
             })();
-            if let Err(e) = copied {
+            // The stored bytes must be the ones the entry lists.
+            let linked = copied.and_then(|()| {
+                let listed: Vec<_> = files
+                    .iter()
+                    .filter(|(_, h)| !h.is_empty())
+                    .cloned()
+                    .collect();
+                self.link_new_object(&tmp, &listed).map_err(|e| {
+                    if e.kind() == io::ErrorKind::InvalidData {
+                        io::Error::new(io::ErrorKind::Interrupted, e.to_string())
+                    } else {
+                        e
+                    }
+                })
+            });
+            if let Err(e) = linked {
                 let _ = fs::remove_dir_all(&tmp);
                 return Err(e);
             }
@@ -293,6 +408,19 @@ impl Store {
             }
             fs::create_dir_all(&tmp)?;
             fs::write(tmp.join("tree.json"), serde_json::to_vec(&listing)?)?;
+            let in_tree: Vec<(String, String)> = listing
+                .iter()
+                .map(|(rel, h)| {
+                    (
+                        Path::new("tree").join(rel).to_string_lossy().to_string(),
+                        h.clone(),
+                    )
+                })
+                .collect();
+            if let Err(e) = self.link_new_object(&tmp, &in_tree) {
+                let _ = fs::remove_dir_all(&tmp);
+                return Err(e);
+            }
             fs::create_dir_all(final_dir.parent().unwrap())?;
             if fs::rename(&tmp, &final_dir).is_err() {
                 let _ = fs::remove_dir_all(&tmp);
@@ -366,7 +494,10 @@ mod tests {
         for d in ["objects", "manifests", "tmp"] {
             fs::create_dir_all(root.join(d)).unwrap();
         }
-        let store = Store { root };
+        let store = Store {
+            root,
+            added: AtomicU64::new(0),
+        };
         let out = base.join("out");
         fs::create_dir_all(&out).unwrap();
         let bin = out.join("app-0123456789abcdef");
@@ -408,6 +539,77 @@ mod tests {
                 .lookup("mkey", &t, &hc, &|_| Some("1".into()))
                 .is_some()
         );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn identical_outputs_share_one_blob() {
+        let base = std::env::temp_dir().join(format!("oil-blob-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let store = Store {
+            root: base.join("store"),
+            added: AtomicU64::new(0),
+        };
+        for d in ["objects", "manifests", "tmp", "blobs"] {
+            fs::create_dir_all(store.root.join(d)).unwrap();
+        }
+        let hc = HashCache::default();
+        let big = vec![7u8; 64 * 1024];
+        let mut stored = Vec::new();
+        // The same rlib built in two projects, stored under two keys.
+        for (i, mkey) in ["mkey-a", "mkey-b"].iter().enumerate() {
+            let out = base.join(format!("p{i}/target/debug/deps"));
+            fs::create_dir_all(&out).unwrap();
+            let lib = out.join("libx-0123456789abcdef.rlib");
+            fs::write(&lib, &big).unwrap();
+            let t = base
+                .join(format!("p{i}/target"))
+                .to_string_lossy()
+                .to_string();
+            let e = store
+                .put(
+                    mkey,
+                    vec![],
+                    vec![],
+                    std::slice::from_ref(&lib),
+                    vec![],
+                    &t,
+                    &hc,
+                    None,
+                )
+                .unwrap();
+            stored.push(store.object_dir(&e.obj).join("libx-0123456789abcdef.rlib"));
+        }
+        let (a, b) = (
+            fs::metadata(&stored[0]).unwrap(),
+            fs::metadata(&stored[1]).unwrap(),
+        );
+        assert_ne!(stored[0], stored[1]);
+        assert_eq!(a.ino(), b.ino(), "one blob, two links");
+        assert_eq!(a.nlink(), 3);
+        assert_eq!(
+            store.added(),
+            fs::metadata(&stored[0]).unwrap().blocks() * 512
+        );
+        // Restores are copies: writing one never changes the store.
+        let dst = base.join("restored.rlib");
+        fs::copy(&stored[0], &dst).unwrap();
+        fs::write(&dst, b"changed").unwrap();
+        assert_eq!(fs::read(&stored[1]).unwrap(), big);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_file_that_does_not_match_its_hash_is_not_linked() {
+        let base = std::env::temp_dir().join(format!("oil-blob-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let f = base.join("x.rlib");
+        fs::write(&f, vec![1u8; 8192]).unwrap();
+        let err = link_blob(&base, &f, Some("not-its-hash")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::metadata(&f).unwrap().nlink(), 1);
+        assert!(!base.join("blobs").exists());
         let _ = fs::remove_dir_all(&base);
     }
 }

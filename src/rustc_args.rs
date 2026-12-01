@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! What Oak Oil needs to know about one rustc invocation, read from the
 //! command line Cargo built for it.
 

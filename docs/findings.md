@@ -108,7 +108,6 @@ writes after C's builds took 35 s of efficiency-core CPU across 42 builds
 | Item | Why | Effort |
 | --- | --- | --- |
 | Path-independent outputs (`--remap-path-prefix`) and cached build-script runs | Share workspace crates and linked outputs across checkouts and worktrees. | Medium |
-| Store garbage collection | The store grows without bound. | Low |
 | Plan from Cargo's JSON messages | Drop the dependency on Cargo's debug log, an unstable interface. | Low–medium |
 | rustc interface hash, relink-only | Skip dependents after private edits; turn binary rebuilds into a link. | High, upstream |
 | `clean` without building | Find live units without bringing stale profiles up to date. | Medium |

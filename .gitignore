@@ -8,3 +8,4 @@ __pycache__/
 /lab/store/
 /lab/bench-store/
 /lab/results/
+.DS_Store

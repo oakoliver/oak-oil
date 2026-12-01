@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! Content hashes (blake3), cached by (len, mtime, inode) so a file is read at
 //! most once while it does not change.
 

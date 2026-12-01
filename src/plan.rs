@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! The plan: Cargo's unit graph as exact rustc commands, recorded through the
 //! wrapper, plus what must stay unchanged for the plan to hold (manifests,
 //! lockfile, configs, toolchain, build-script inputs, env).

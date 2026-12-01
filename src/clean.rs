@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! `cargo oil clean`: remove build residue Cargo will never use again, keep
 //! everything it does use. Live = the units Cargo's own fingerprint check
 //! visits for the given commands; the rest of those profile dirs is residue.

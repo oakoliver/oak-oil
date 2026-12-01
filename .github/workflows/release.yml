@@ -91,6 +91,8 @@ jobs:
           name="cargo-oil-$GITHUB_REF_NAME-$TARGET"
           mkdir "$name"
           cp "target/$TARGET/release/cargo-oil" README.md LICENSE-MIT LICENSE-APACHE "$name/"
+          # The licenses of the crates compiled into the binary travel with it.
+          python3 ci/third_party_licenses.py "$TARGET" > "$name/THIRD-PARTY-LICENSES"
           tar -czf "dist/$name.tar.gz" "$name"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

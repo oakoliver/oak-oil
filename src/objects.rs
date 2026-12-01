@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! The debug-info object files a unit leaves beside its artifacts.
 //!
 //! With `split-debuginfo = "unpacked"` (Cargo's macOS default) linked

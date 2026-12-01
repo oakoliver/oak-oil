@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! Store writes outside the build: the executor hands its queue to a
 //! detached `cargo oil store-drain` running at background QoS (efficiency
 //! cores on Apple Silicon) and returns. `cargo oil wait-store` waits for
@@ -133,7 +136,7 @@ fn process(batch: Batch) -> io::Result<()> {
         plan.fill_snapshots(&ctx.store, &ctx.hc)?;
         plan.save(&plan_file)?;
     }
-    crate::gc::auto(ctx.store.root());
+    crate::gc::auto(ctx.store.root(), ctx.store.added());
     Ok(())
 }
 

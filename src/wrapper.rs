@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! `RUSTC_WRAPPER` mode: Cargo schedules, Oak Oil answers each rustc call
 //! from the store or runs rustc, and records the unit for the executor.
 

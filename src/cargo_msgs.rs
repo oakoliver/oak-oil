@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! What Cargo says about a build, from its stable JSON messages
 //! (`--message-format=json-diagnostic-rendered-ansi`): every unit it
 //! considered, fresh or not, with its output files, and every build-script

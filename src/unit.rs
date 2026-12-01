@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! One compile unit: its recorded rustc command, its content key, and running
 //! it against the store. Shared by the wrapper (Cargo schedules) and the
 //! executor (Oak Oil schedules).

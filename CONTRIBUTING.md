@@ -28,3 +28,9 @@ measured on a quiet machine.
 
 Bug reports are most useful with the workspace shape (crate count, build
 scripts, `--target`, crate types) and the oracle's output.
+
+Unless you explicitly state otherwise, any contribution intentionally
+submitted for inclusion in Oak Oil by you, as defined in the Apache-2.0
+license, shall be dual licensed as MIT OR Apache-2.0, without any additional
+terms or conditions. New source files start with
+`// SPDX-License-Identifier: MIT OR Apache-2.0`.

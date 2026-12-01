@@ -22,7 +22,7 @@ byte-identical to what stock Cargo would produce.
 | `cargo oil clean [--apply]` | Finds build residue Cargo will never read again (superseded unit variants, old incremental sessions), removes it with `--apply`, then checks Cargo recompiles nothing. |
 | `cargo oil measure` | Reports bytes per kind of waste across every target dir on the machine. |
 | `cargo oil test [ARGS] [-- TEST ARGS]` | Builds exactly what `cargo test` needs through Oak Oil (the plan of `cargo test --no-run`), then runs `cargo test`, which finds every unit fresh. |
-| `cargo oil gc [--max-age-days N] [--max-size SIZE] [--dry-run]` | Trims the store: objects unused for 30 days, then least recently used until it fits 40 GiB. Also runs after builds, at most once a day. |
+| `cargo oil gc [--max-age-days N] [--max-size SIZE] [--dry-run]` | Trims the store: objects unused for 30 days, then least recently used until it fits 40 GiB (90% of it once exceeded). Also runs after builds: once a day, and as soon as the store passes the limit. |
 | `cargo oil wait-store` | Waits for background store writes to finish. |
 
 ## Results
@@ -91,11 +91,13 @@ ripgrep 14.1.1 (Linux, 16 threads, low priority on a busy machine):
 | Disk: stock target dir | 332 MiB | 330 MiB |
 | Disk: target dir + store | 336 MiB | 540 MiB |
 
-Hardlinks would avoid the copies on ext4 but are not used: projects would
-share one inode and its mtime, so restoring in one project would make
-stock Cargo rebuild in another, and an in-place write would change the
-store. Keep the store and your target dirs on the same filesystem; `gc`
-bounds the store's size.
+Target dirs never get hard links: projects would share one inode and its
+mtime, so restoring in one project would make stock Cargo rebuild in
+another, and an in-place write would change the store. Inside the store,
+identical files are hard links to one blob (`~/.oakoil/blobs`), so the same
+bytes stored by several projects or worktrees take disk once, on ext4 too.
+Keep the store and your target dirs on the same filesystem; `gc` bounds the
+store's size.
 
 ## Verifying it
 
@@ -121,7 +123,8 @@ The store lives in `~/.oakoil` (or `$OAKOIL_HOME`) and can be deleted.
 
 `cargo oil gc` keeps the store bounded. Limits come from
 `OAKOIL_GC_MAX_AGE_DAYS` and `OAKOIL_GC_MAX_SIZE` (e.g. `20G`);
-`OAKOIL_GC=off` stops the daily automatic run. Removing an object never
+`OAKOIL_GC=off` stops the automatic runs (daily, and whenever the store
+passes the size limit). Bytes shared by several objects count once. Removing an object never
 breaks a build: a unit that needed it compiles again, and missing Cargo
 state is recorded again through Cargo. Where target dirs share blocks with
 the store (APFS, btrfs, XFS), the disk can gain less than `gc` reports.
@@ -172,4 +175,11 @@ Every release is built and published by
 
 ## License
 
-MIT or Apache-2.0, at your option.
+MIT or Apache-2.0, at your option. Copyright (c) 2026 Antonio Carlos
+Carvalho de Oliveira (Oak Oliver). Every source file carries this line and
+the SPDX identifier `MIT OR Apache-2.0`; contributions are licensed the same
+way (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+
+Release archives also hold `THIRD-PARTY-LICENSES`: the license files of
+every crate compiled into the binary, generated for each target by
+`ci/third_party_licenses.py`.

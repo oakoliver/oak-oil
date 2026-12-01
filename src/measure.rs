@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! Phase 0: find every Cargo target dir and attribute its bytes to the pains
 //! in the plan (P1 duplication, P2 stale artifacts, P4 metadata, P5
 //! incremental, P6 debug info).

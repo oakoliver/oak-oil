@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! The executor: runs a plan's units without Cargo, in parallel, starting a
 //! unit as soon as the `.rmeta` (or, for linking units, the full output) of
 //! each dependency exists — Cargo's pipelining, Bun's "Cargo plans, ninja
