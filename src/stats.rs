@@ -3,7 +3,7 @@
 
 //! What a build cost: one JSON line per `cargo oil build`/`test` and per
 //! background store write, appended to `<target>/oakoil/stats.jsonl`
-//! (`OAKOIL_STATS=off` disables it). `lab/bench.py` reads it.
+//! (`OAKOIL_STATS=off` disables it). `lab/compare.py` reads it.
 //!
 //! CPU and disk IO come from the kernel's own accounting:
 //! - this process: CPU time, and bytes read from and written to disk
