@@ -17,7 +17,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
+  check-macos:
     runs-on: macos-15
     strategy:
       fail-fast: false
@@ -83,3 +83,17 @@ jobs:
       # fails here, not at release time.
       - name: Third-party licenses
         run: python3 ci/third_party_licenses.py > /dev/null
+
+  # Branch protection requires one check named "check"; matrix jobs report
+  # as "check-macos (stable)" and so on. This one passes only when all did.
+  check:
+    if: always()
+    needs: [check-macos, check-linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: All matrix jobs passed
+        env:
+          RESULTS: ${{ needs.check-macos.result }} ${{ needs.check-linux.result }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
