@@ -54,6 +54,11 @@ is not free: it runs after the build in a background process on the
 efficiency cores (about 5.5 s after a clean build of Project C); no build
 waits for it.
 
+Oak Oil 0.4 against 0.3.2 and stock Cargo on three larger projects (165–430
+units, Rust 1.100): the store is 7–26% smaller, builds are as fast as 0.3.2,
+and all steps together take 22–34% less time and 27–33% less CPU than stock.
+Tables and caveats: [docs/results-0.4.md](docs/results-0.4.md).
+
 Cleanup on a real 46 GiB target dir freed 10.1 GiB, after which Cargo
 recompiled nothing. More detail: [docs/findings.md](docs/findings.md).
 

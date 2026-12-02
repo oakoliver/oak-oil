@@ -312,9 +312,12 @@ def cmd_report(args):
 
         rows = [
             ("Wall, all steps (s)", lambda t: f"{total(t, lambda s: s['wall_s']):.1f}"),
-            ("Background store writes (s)", lambda t: f"{total(t, lambda s: s.get('store_wait_s', 0)):.1f}"),
+            ("Background store writes (s)", lambda t: f"{total(t, lambda s: s.get('store_wait_s', 0)):.1f}"
+             if t != "stock" else "–"),
             ("CPU, builds (s)", lambda t: f"{total(t, lambda s: s['cpu_s']):.0f}"),
-            ("CPU, store writes (s)", lambda t: f"{total(t, lambda s: s.get('store', {}).get('cpu_s', 0)):.0f}"),
+            # Versions without stats.jsonl (before 0.4) report no store CPU.
+            ("CPU, store writes (s)", lambda t: f"{total(t, lambda s: s.get('store', {}).get('cpu_s', 0)):.0f}"
+             if any(s.get("store") for r in ok[t] for s in r["steps"]) else "–"),
             ("Disk read (GiB)", lambda t: gib(total(t, lambda s: s['disk_read']))),
             ("Disk written (GiB)", lambda t: gib(total(t, lambda s: s['disk_written']))),
             ("Target dirs A+B+C (GiB, du)", lambda t: gib(disk(t, "targets_du"))),
