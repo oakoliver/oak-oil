@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! `cargo oil` — Oak Oil: lean, fast Rust builds.
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -17,6 +20,7 @@ mod objects;
 mod plan;
 mod rustc_args;
 mod stamps;
+mod stats;
 mod store;
 mod unit;
 mod walk;
@@ -43,8 +47,9 @@ Usage:
       --other-dirs also removes dirs in target/ no command uses.
   cargo oil gc [--max-age-days N] [--max-size SIZE] [--dry-run]
       Trim the store (~/.oakoil): objects unused for N days (default 30),
-      then least recently used until it fits SIZE (default 40G). Also runs
-      after builds, at most once a day (OAKOIL_GC=off disables it).
+      then least recently used until it fits SIZE (default 40G; 90% of it
+      once exceeded). Also runs after builds: daily, and as soon as the store
+      passes SIZE (OAKOIL_GC=off disables it).
   cargo oil measure [--root DIR]... [--out DIR] [--stale-days N] [--samples N] [--threads N]
       Phase 0: bytes per pain in every Cargo target dir under the roots.";
 
@@ -292,6 +297,8 @@ fn run_plan(cargo_args: Vec<String>) -> ExitCode {
 
 fn try_build(mut cargo_args: Vec<String>) -> std::io::Result<ExitCode> {
     let t0 = Instant::now();
+    let u0 = stats::Usage::now();
+    let mut replan_reason: Option<String> = None;
     let replan = cargo_args.iter().any(|a| a == "--replan");
     cargo_args.retain(|a| a != "--replan");
     let cwd = std::env::current_dir()?;
@@ -303,29 +310,52 @@ fn try_build(mut cargo_args: Vec<String>) -> std::io::Result<ExitCode> {
         let hc_file = p.target.join("oakoil").join("hashcache.json");
         let hc = HashCache::load(&hc_file);
         match p.invalid_reason(&hc) {
-            Some(why) => eprintln!("oil: re-planning: {why}"),
+            Some(why) => {
+                eprintln!("oil: re-planning: {why}");
+                replan_reason = Some(why.to_string());
+            }
             None => {
                 let ctx = unit::Ctx::new(p.target.clone(), hc)?;
                 let result = exec::run(&p, &ctx, jobs);
                 let _ = ctx.hc.save(&hc_file);
                 match result {
                     Ok(s) => {
+                        let wall = t0.elapsed().as_secs_f64();
                         eprintln!(
                             "oil: {} units: {} fresh, {} from store, {} compiled in {:.2}s",
                             p.units.len(),
                             s.fresh,
                             s.hit,
                             s.compiled,
-                            t0.elapsed().as_secs_f64()
+                            wall
+                        );
+                        stats::append(
+                            &p.target,
+                            "build",
+                            serde_json::json!({
+                                "mode": "exec",
+                                "args": cargo_args,
+                                "wall_s": stats::round3(wall),
+                                "units": p.units.len(),
+                                "fresh": s.fresh,
+                                "hit": s.hit,
+                                "compiled": s.compiled,
+                                "restored_bytes": ctx.store.restored(),
+                                "usage": stats::Usage::since(&u0).json(),
+                            }),
                         );
                         return Ok(ExitCode::SUCCESS);
                     }
                     Err(exec::ExecError::Failed(code)) => {
                         return Ok(ExitCode::from(code.clamp(1, 255) as u8));
                     }
-                    Err(exec::ExecError::Replan(why)) => eprintln!("oil: re-planning: {why}"),
+                    Err(exec::ExecError::Replan(why)) => {
+                        eprintln!("oil: re-planning: {why}");
+                        replan_reason = Some(why);
+                    }
                     Err(exec::ExecError::Io(e)) => {
-                        eprintln!("oil: executor error, re-planning: {e}")
+                        eprintln!("oil: executor error, re-planning: {e}");
+                        replan_reason = Some(format!("executor error: {e}"));
                     }
                 }
             }
@@ -359,14 +389,36 @@ fn try_build(mut cargo_args: Vec<String>) -> std::io::Result<ExitCode> {
             .filter(|l| l.split('\t').nth(1) == Some(o))
             .count()
     };
+    let wall = t0.elapsed().as_secs_f64();
     eprintln!(
         "oil: planned {} units through cargo in {:.2}s (rustc calls: {} from store, {} compiled, {} fresh; {} re-sent)",
         rec.plan.units.len(),
-        t0.elapsed().as_secs_f64(),
+        wall,
         count("Hit"),
         count("Compiled"),
         count("Fresh"),
         rec.forced_units
+    );
+    let restored: u64 = log
+        .lines()
+        .filter_map(|l| l.split('\t').nth(8)?.parse::<u64>().ok())
+        .sum();
+    stats::append(
+        &target,
+        "build",
+        serde_json::json!({
+            "mode": "record",
+            "reason": replan_reason.unwrap_or_else(|| "no plan".into()),
+            "args": cargo_args,
+            "wall_s": stats::round3(wall),
+            "units": rec.plan.units.len(),
+            "fresh": count("Fresh"),
+            "hit": count("Hit"),
+            "compiled": count("Compiled"),
+            "forced": rec.forced_units,
+            "restored_bytes": restored,
+            "usage": stats::Usage::since(&u0).json(),
+        }),
     );
     Ok(ExitCode::SUCCESS)
 }
@@ -379,6 +431,13 @@ fn target_dir(cwd: &Path) -> std::io::Result<PathBuf> {
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .current_dir(cwd)
         .output()?;
+    if !out.status.success() {
+        // Cargo's own message (a broken manifest, a missing path dependency)
+        return Err(std::io::Error::other(format!(
+            "cargo metadata failed:\n{}",
+            String::from_utf8_lossy(&out.stderr).trim_end()
+        )));
+    }
     let v: serde_json::Value =
         serde_json::from_slice(&out.stdout).map_err(std::io::Error::other)?;
     v["target_directory"]

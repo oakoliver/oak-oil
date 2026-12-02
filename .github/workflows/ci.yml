@@ -1,6 +1,8 @@
 # Every push and pull request: lint, test, and Oak Oil's contract on a small
 # workspace (ci/oracle.py): output byte-identical to stock Cargo, and stock
-# Cargo finds nothing to rebuild afterwards.
+# Cargo finds nothing to rebuild afterwards. Each runs on the pinned
+# toolchain and on current stable: Cargo's build-dir layout changed in 1.100,
+# and only a run on stable shows such a change before users meet it.
 name: CI
 
 on:
@@ -12,12 +14,17 @@ permissions:
   contents: read
 
 env:
-  RUST_VERSION: "1.95.0"
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
+  check-macos:
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        rust: ["1.95.0", stable]
+    env:
+      RUST_VERSION: ${{ matrix.rust }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,12 +43,23 @@ jobs:
 
       - name: Oracle (byte-identical to stock Cargo)
         run: python3 ci/oracle.py target/release/cargo-oil
+
+      # Release archives ship these; a dependency without a license file
+      # fails here, not at release time.
+      - name: Third-party licenses
+        run: python3 ci/third_party_licenses.py > /dev/null
 
   # Same checks on Linux. GitHub's Ubuntu runners use ext4: no reflinks, so
   # this also covers the store's plain-copy path. (btrfs and XFS were
   # checked by hand; see README.)
   check-linux:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        rust: ["1.95.0", stable]
+    env:
+      RUST_VERSION: ${{ matrix.rust }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,3 +78,22 @@ jobs:
 
       - name: Oracle (byte-identical to stock Cargo)
         run: python3 ci/oracle.py target/release/cargo-oil
+
+      # Release archives ship these; a dependency without a license file
+      # fails here, not at release time.
+      - name: Third-party licenses
+        run: python3 ci/third_party_licenses.py > /dev/null
+
+  # Branch protection requires one check named "check"; matrix jobs report
+  # as "check-macos (stable)" and so on. This one passes only when all did.
+  check:
+    if: always()
+    needs: [check-macos, check-linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: All matrix jobs passed
+        env:
+          RESULTS: ${{ needs.check-macos.result }} ${{ needs.check-linux.result }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done

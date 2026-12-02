@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! A replayed plan must see the current value of every variable a crate
 //! reads with `env!`/`option_env!` (rustc's `# env-dep:` lines) and every
 //! variable a build script names in `cargo:rerun-if-env-changed`, as stock

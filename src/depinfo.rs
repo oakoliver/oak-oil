@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! rustc's `--emit=dep-info` file: every source file the compile read, and
 //! every `env!`/`option_env!` variable with the value it saw.
 

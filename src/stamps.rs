@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! Freshness without reading files: per unit, the stamps (size, mtime,
 //! inode) of everything it read and wrote, as of its last build. A unit whose
 //! stamps all still match, under the same command and env, is fresh. Any

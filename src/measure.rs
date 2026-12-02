@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! Phase 0: find every Cargo target dir and attribute its bytes to the pains
 //! in the plan (P1 duplication, P2 stale artifacts, P4 metadata, P5
 //! incremental, P6 debug info).
@@ -291,6 +294,17 @@ fn classify(rel: &Path) -> (Kind, String) {
             "d" => Kind::DepInfo,
             _ => Kind::DepsOther,
         },
+        // Cargo 1.100: `build/<pkg>/<id>/{out,fingerprint,run}`
+        Some("build") if comps.get(idx + 4).is_some() && comps.get(idx + 3) == Some(&"out") => {
+            match ext {
+                "rlib" => Kind::Rlib,
+                "rmeta" => Kind::Rmeta,
+                "o" => Kind::Objects,
+                "d" => Kind::DepInfo,
+                _ => Kind::DepsOther,
+            }
+        }
+        Some("build") if comps.get(idx + 3) == Some(&"fingerprint") => Kind::Fingerprint,
         Some("build") => Kind::BuildScripts,
         Some(".fingerprint") => Kind::Fingerprint,
         Some("examples") => Kind::DepsOther,

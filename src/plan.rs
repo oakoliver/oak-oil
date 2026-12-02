@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! The plan: Cargo's unit graph as exact rustc commands, recorded through the
 //! wrapper, plus what must stay unchanged for the plan to hold (manifests,
 //! lockfile, configs, toolchain, build-script inputs, env).
@@ -269,14 +272,14 @@ pub fn record(
                 }
             }
         }
-        // build-script runs: `<profile>/build/<pkg>-<id>` ↔ `<profile>/.fingerprint/<pkg>-<id>`
+        // build-script runs: `<profile>/build/<pkg>-<id>` ↔
+        // `<profile>/.fingerprint/<pkg>-<id>`, or `<unit dir>/run` ↔
+        // `<unit dir>/fingerprint` (Cargo 1.100)
         for d in &report.run_dirs {
-            if let (Some(profile), Some(name)) = (d.parent().and_then(Path::parent), d.file_name())
+            if let Some(f) = crate::cargo_msgs::run_fingerprint_dir(d)
+                && f.is_dir()
             {
-                let f = profile.join(".fingerprint").join(name);
-                if f.is_dir() {
-                    fps.push(f);
-                }
+                fps.push(f);
             }
         }
         if missing == 0 {
@@ -402,7 +405,10 @@ fn env_deps(recs: &[Record], build_runs: &[(PathBuf, String)]) -> Vec<String> {
         names.extend(env_dep_names(&text));
     }
     for (dir, _) in build_runs {
-        if let Ok(text) = fs::read_to_string(dir.join("output")) {
+        // `output` before Cargo 1.100, `run/stdout` since
+        if let Ok(text) = fs::read_to_string(dir.join("output"))
+            .or_else(|_| fs::read_to_string(dir.join("stdout")))
+        {
             names.extend(rerun_if_env_changed(&text));
         }
     }
@@ -448,16 +454,18 @@ fn records_by_key(target: &Path) -> HashMap<String, Record> {
 /// those copies by size and content.
 fn find_uplifts(recs: &[Record]) -> Vec<(PathBuf, PathBuf)> {
     // Cargo's uplifted copy keeps the size and the nanosecond mtime of the
-    // file in deps/ (a clone or hard link), so no file needs reading.
+    // file in deps/ or the unit's out/ (a clone or hard link), so no file
+    // needs reading.
     let key = |m: &fs::Metadata| (m.len(), m.mtime(), m.mtime_nsec());
     let mut out = Vec::new();
     let mut seen_dirs = HashSet::new();
     let mut candidates: HashMap<(u64, i64, i64), Vec<PathBuf>> = HashMap::new();
     for r in recs {
-        for dir in [r.out_dir.parent(), Some(r.out_dir.as_path())]
+        for dir in crate::cargo_msgs::uplift_dirs(&r.out_dir)
             .into_iter()
-            .flatten()
+            .chain([r.out_dir.clone()])
         {
+            let dir = dir.as_path();
             if !seen_dirs.insert(dir.to_path_buf()) {
                 continue;
             }

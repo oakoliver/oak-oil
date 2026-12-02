@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Antonio Carlos Carvalho de Oliveira (Oak Oliver)
+
 //! Store writes outside the build: the executor hands its queue to a
 //! detached `cargo oil store-drain` running at background QoS (efficiency
 //! cores on Apple Silicon) and returns. `cargo oil wait-store` waits for
@@ -124,8 +127,11 @@ pub fn run(batch_file: &Path) -> io::Result<()> {
 }
 
 fn process(batch: Batch) -> io::Result<()> {
+    let t0 = Instant::now();
+    let u0 = crate::stats::Usage::now();
     let ctx = Ctx::new(batch.target, HashCache::default())?;
     let jobs = std::thread::available_parallelism().map_or(4, |n| n.get() / 2);
+    let n_jobs = batch.jobs.len();
     ctx.run_puts(batch.jobs, jobs);
     if let Some(plan_file) = batch.plan
         && let Some(mut plan) = crate::plan::load(&plan_file)
@@ -133,7 +139,28 @@ fn process(batch: Batch) -> io::Result<()> {
         plan.fill_snapshots(&ctx.store, &ctx.hc)?;
         plan.save(&plan_file)?;
     }
-    crate::gc::auto(ctx.store.root());
+    let store_s = t0.elapsed().as_secs_f64();
+    let gc = crate::gc::auto(ctx.store.root(), ctx.store.added());
+    crate::stats::append(
+        &ctx.target,
+        "store",
+        serde_json::json!({
+            "jobs": n_jobs,
+            "copied_bytes": ctx.store.copied(),
+            "new_blob_bytes": ctx.store.added(),
+            "store_s": crate::stats::round3(store_s),
+            "gc": gc.map(|(r, secs)| serde_json::json!({
+                "secs": crate::stats::round3(secs),
+                "bytes_before": r.bytes,
+                "removed_objects": r.removed,
+                "removed_bytes": r.removed_bytes,
+                "removed_blobs": r.blobs_removed,
+            })),
+            "store_bytes_est": crate::gc::size_estimate(ctx.store.root()),
+            "wall_s": crate::stats::round3(t0.elapsed().as_secs_f64()),
+            "usage": crate::stats::Usage::since(&u0).json(),
+        }),
+    );
     Ok(())
 }
 

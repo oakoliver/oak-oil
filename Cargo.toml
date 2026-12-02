@@ -1,6 +1,6 @@
 [package]
 name = "cargo-oil"
-version = "0.3.2"
+version = "0.4.0"
 edition = "2024"
 description = "Oak Oil: lean, fast Rust builds. A Cargo-compatible build executor and content store, with verified cleanup of build residue."
 readme = "README.md"
@@ -9,7 +9,6 @@ categories = ["development-tools::cargo-plugins", "development-tools::build-util
 license = "MIT OR Apache-2.0"
 rust-version = "1.88"
 repository = "https://github.com/oakoliver/oak-oil"
-homepage = "https://github.com/oakoliver/oak-oil"
 include = ["src/**/*.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
 
 # `cargo binstall cargo-oil` downloads the binary built and attested by the
