@@ -124,12 +124,36 @@ pub fn dedup_object(root: &Path, dir: &Path) -> io::Result<u64> {
     Ok(added)
 }
 
+/// Experimental (`OAKOIL_PORTABLE_ROOT=<dir>`): the checkout's root is
+/// written as a token too, so a unit whose outputs hold no path of the
+/// checkout can be reused by another checkout of the same project.
+pub const ROOT_TOKEN: &str = "{R}";
+
+pub fn portable_root() -> Option<&'static str> {
+    static ROOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        std::env::var("OAKOIL_PORTABLE_ROOT")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.trim_end_matches('/').to_string())
+    })
+    .as_deref()
+}
+
 pub fn norm(s: &str, target: &str) -> String {
-    s.replace(target, TARGET_TOKEN)
+    let s = s.replace(target, TARGET_TOKEN);
+    match portable_root() {
+        Some(r) => s.replace(r, ROOT_TOKEN),
+        None => s,
+    }
 }
 
 pub fn denorm(s: &str, target: &str) -> String {
-    s.replace(TARGET_TOKEN, target)
+    let s = s.replace(TARGET_TOKEN, target);
+    match portable_root() {
+        Some(r) => s.replace(ROOT_TOKEN, r),
+        None => s,
+    }
 }
 
 impl Store {
