@@ -431,6 +431,13 @@ fn target_dir(cwd: &Path) -> std::io::Result<PathBuf> {
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .current_dir(cwd)
         .output()?;
+    if !out.status.success() {
+        // Cargo's own message (a broken manifest, a missing path dependency)
+        return Err(std::io::Error::other(format!(
+            "cargo metadata failed:\n{}",
+            String::from_utf8_lossy(&out.stderr).trim_end()
+        )));
+    }
     let v: serde_json::Value =
         serde_json::from_slice(&out.stdout).map_err(std::io::Error::other)?;
     v["target_directory"]

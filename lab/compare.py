@@ -22,7 +22,12 @@ disk space (clones once).
 
   compare.py run --out DIR --project NAME=SRC:EDIT_FILE [--project ...]
                  --tool stock --tool NAME=PATH_TO_CARGO_OIL [--tool ...]
-                 [--work DIR] [--exclude PATTERN]...
+                 [--reps N] [--work DIR] [--exclude PATTERN]...
+                 [--link NAME=REL:PATH]...
+
+--reps runs every tool N times, the tool order rotating each time; the
+report gives medians. --link makes REL (relative to the dir holding the
+copies) a symlink to PATH, for path dependencies outside the project.
   compare.py report DIR        markdown tables from DIR/results.json
 
 Tools run one after another, each on its own copies and store, deleted
@@ -168,10 +173,13 @@ class Runner:
         return r
 
 
-def run_tool(project, src, edit_file, tool, oil, work, excludes, log):
+def run_tool(project, src, edit_file, tool, oil, work, excludes, links, log):
     root = work / project / tool
     shutil.rmtree(root, ignore_errors=True)
     root.mkdir(parents=True)
+    for rel, path in links:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).symlink_to(path)
     store = root / "store"
     a, b, c = root / "A", root / "B", root / "C"
     for d in (a, b, c):
@@ -221,21 +229,31 @@ def cmd_run(args):
     for t in args.tool:
         name, _, path = t.partition("=")
         tools.append((name, Path(path).resolve() if path else None))
+    links = []
+    for l in args.link:
+        name, _, rest = l.partition("=")
+        rel, _, path = rest.partition(":")
+        links.append((name, rel, Path(path)))
     for p in args.project:
         name, _, rest = p.partition("=")
         src, _, edit_file = rest.rpartition(":")
+        mine = [(r, path) for n, r, path in links if n == name]
         print(f"== {name}", flush=True)
-        for tool, oil in tools:
-            if name in results and tool in results[name]:
-                print(f"  {tool}: done earlier, kept", flush=True)
-                continue
-            try:
-                r = run_tool(name, Path(src), edit_file, tool, oil, work, args.exclude, out / f"{name}.log")
-            except RuntimeError as e:
-                print(f"  {tool}: {e}", flush=True)
-                r = {"error": str(e)[:2000]}
-            results.setdefault(name, {})[tool] = r
-            res_file.write_text(json.dumps(results, indent=1))
+        for rep in range(args.reps):
+            k = rep % len(tools)
+            for tool, oil in tools[k:] + tools[:k]:
+                done = results.get(name, {}).get(tool, {}).get("reps", [])
+                if len(done) > rep:
+                    continue
+                print(f" rep {rep + 1}", flush=True)
+                try:
+                    r = run_tool(name, Path(src), edit_file, tool, oil, work, args.exclude,
+                                 mine, out / f"{name}.log")
+                except RuntimeError as e:
+                    print(f"  {tool}: {e}", flush=True)
+                    r = {"error": str(e)[:2000]}
+                results.setdefault(name, {}).setdefault(tool, {"reps": []})["reps"].append(r)
+                res_file.write_text(json.dumps(results, indent=1))
     print(f"results: {res_file}")
 
 
@@ -243,45 +261,69 @@ def gib(b):
     return f"{b / 2**30:.2f}"
 
 
+def med(xs):
+    xs = sorted(xs)
+    if not xs:
+        return 0
+    n = len(xs)
+    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
+
+
 def cmd_report(args):
     results = json.loads((Path(args.dir) / "results.json").read_text())
     meta = results.pop("_meta", {})
     print(f"Toolchain: {meta.get('rustc', '?')}\n")
     for project, by_tool in results.items():
-        tools = [t for t in by_tool if "steps" in by_tool[t]]
-        print(f"### {project}\n")
-        for t in by_tool:
-            if "error" in by_tool[t]:
-                print(f"- {t}: failed: {by_tool[t]['error'][:200]}\n")
+        ok = {t: [r for r in v["reps"] if "steps" in r] for t, v in by_tool.items()}
+        tools = [t for t in by_tool if ok[t]]
+        reps = min((len(ok[t]) for t in tools), default=0)
+        print(f"### {project} (median of {reps})\n")
+        for t, v in by_tool.items():
+            for r in v["reps"]:
+                if "error" in r:
+                    print(f"- {t}: a run failed: {r['error'][:300]}\n")
+        if not tools:
+            continue
         names = []
         for t in tools:
-            for s in by_tool[t]["steps"]:
+            for s in ok[t][0]["steps"]:
                 if s["step"] not in names:
                     names.append(s["step"])
-        print("| Step | " + " | ".join(f"{t} wall (s)" for t in tools) + " | " + " | ".join(f"{t} compiled" for t in tools) + " |")
+
+        def step(t, n, field):
+            vals = [s[field] for r in ok[t] for s in r["steps"] if s["step"] == n and s.get(field) is not None]
+            return med(vals) if vals else None
+
+        print("| Step | " + " | ".join(f"{t} (s)" for t in tools) + " | "
+              + " | ".join(f"{t} compiled" for t in tools) + " |")
         print("|" + " --- |" * (1 + 2 * len(tools)))
         for n in names:
-            row = [n]
-            cells = [next((s for s in by_tool[t]["steps"] if s["step"] == n), None) for t in tools]
-            row += [f"{c['wall_s']:.2f}" if c else "" for c in cells]
-            row += [str(c.get("compiled", "")) if c else "" for c in cells]
-            print("| " + " | ".join(row) + " |")
+            walls = [step(t, n, "wall_s") for t in tools]
+            comp = [step(t, n, "compiled") for t in tools]
+            print("| " + " | ".join([n] + [f"{w:.2f}" if w is not None else "" for w in walls]
+                                    + [f"{c:.0f}" if c is not None else "" for c in comp]) + " |")
         print()
+
+        def total(t, f):
+            return med([sum(f(s) for s in r["steps"]) for r in ok[t]])
+
+        def disk(t, k):
+            return med([r["disk"].get(k, 0) for r in ok[t]])
+
+        rows = [
+            ("Wall, all steps (s)", lambda t: f"{total(t, lambda s: s['wall_s']):.1f}"),
+            ("Background store writes (s)", lambda t: f"{total(t, lambda s: s.get('store_wait_s', 0)):.1f}"),
+            ("CPU, builds (s)", lambda t: f"{total(t, lambda s: s['cpu_s']):.0f}"),
+            ("CPU, store writes (s)", lambda t: f"{total(t, lambda s: s.get('store', {}).get('cpu_s', 0)):.0f}"),
+            ("Disk read (GiB)", lambda t: gib(total(t, lambda s: s['disk_read']))),
+            ("Disk written (GiB)", lambda t: gib(total(t, lambda s: s['disk_written']))),
+            ("Target dirs A+B+C (GiB, du)", lambda t: gib(disk(t, "targets_du"))),
+            ("Store (GiB, du)", lambda t: gib(disk(t, "store_du"))),
+            ("Targets + store (GiB, du)", lambda t: gib(disk(t, "all_du"))),
+            ("Free space used (GiB)", lambda t: gib(disk(t, "free_space_used"))),
+        ]
         print("| Totals | " + " | ".join(tools) + " |")
         print("|" + " --- |" * (1 + len(tools)))
-        def tot(t, f):
-            return sum(f(s) for s in by_tool[t]["steps"])
-        rows = [
-            ("Wall, all steps (s)", lambda t: f"{tot(t, lambda s: s['wall_s']):.1f}"),
-            ("Background store writes (s)", lambda t: f"{tot(t, lambda s: s.get('store_wait_s', 0)):.1f}"),
-            ("CPU, builds (s)", lambda t: f"{tot(t, lambda s: s['cpu_s']):.0f}"),
-            ("CPU, store writes (s)", lambda t: f"{tot(t, lambda s: s.get('store', {}).get('cpu_s', 0)):.0f}"),
-            ("Disk read (GiB)", lambda t: gib(tot(t, lambda s: s['disk_read']))),
-            ("Disk written (GiB)", lambda t: gib(tot(t, lambda s: s['disk_written']))),
-            ("Target dirs A+B+C (GiB, du)", lambda t: gib(by_tool[t]["disk"]["targets_du"])),
-            ("Store (GiB, du)", lambda t: gib(by_tool[t]["disk"]["store_du"])),
-            ("Free space used (GiB)", lambda t: gib(by_tool[t]["disk"]["free_space_used"])),
-        ]
         for label, f in rows:
             print(f"| {label} | " + " | ".join(f(t) for t in tools) + " |")
         print()
@@ -295,6 +337,8 @@ def main():
     r.add_argument("--work")
     r.add_argument("--project", action="append", required=True)
     r.add_argument("--tool", action="append", required=True)
+    r.add_argument("--reps", type=int, default=1)
+    r.add_argument("--link", action="append", default=[])
     r.add_argument("--exclude", action="append", default=[],
                    help="rsync pattern to leave out of the copies; +PATTERN includes")
     rp = sub.add_parser("report")

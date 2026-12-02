@@ -67,23 +67,25 @@ pub fn blob_path(root: &Path, hash: &str) -> PathBuf {
 }
 
 /// Replace `p` (a file in the store) by a hard link to its blob, creating the
-/// blob from `p` when it is new. With `expect`, the file must hash to it (the
-/// hash its entry will list), or nothing changes and `InvalidData` is
-/// returned. Returns the bytes of a new blob (0 when the blob existed or the
-/// file is too small). A file that cannot take another link stays as is.
-pub fn link_blob(root: &Path, p: &Path, expect: Option<&str>) -> io::Result<u64> {
+/// blob from `p` when it is new. `known` is the file's hash when the caller
+/// has it (a new object: the hash its entry lists, taken from the file it was
+/// copied from), so the file is not read again; otherwise it is hashed. An
+/// existing blob of another size is left alone. Returns the bytes of a new
+/// blob (0 when the blob existed or the file is too small). A file that
+/// cannot take another link stays as is.
+pub fn link_blob(root: &Path, p: &Path, known: Option<&str>) -> io::Result<u64> {
     let md = fs::symlink_metadata(p)?;
     if !md.is_file() || md.nlink() > 1 || md.len() < BLOB_MIN {
         return Ok(0);
     }
-    let h = hash_file(p)?;
-    if expect.is_some_and(|e| e != h) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{} changed while it was stored", p.display()),
-        ));
-    }
+    let h = match known {
+        Some(h) => h.to_string(),
+        None => hash_file(p)?,
+    };
     let blob = blob_path(root, &h);
+    if fs::metadata(&blob).is_ok_and(|b| b.len() != md.len()) {
+        return Ok(0); // not the same bytes: keep the file
+    }
     fs::create_dir_all(blob.parent().unwrap())?;
     match fs::hard_link(p, &blob) {
         Ok(()) => Ok(md.blocks() * 512),
@@ -171,8 +173,8 @@ impl Store {
         self.restored.fetch_add(n, Ordering::Relaxed);
     }
 
-    /// Link the files of a new object (still in `tmp`) to blobs; each must
-    /// hash to what its entry lists.
+    /// Link the files of a new object (still in `tmp`) to blobs, named by
+    /// the hashes its entry lists.
     fn link_new_object(&self, dir: &Path, listed: &[(String, String)]) -> io::Result<()> {
         let mut added = 0;
         for (rel, h) in listed {
@@ -365,20 +367,13 @@ impl Store {
                 }
                 Ok(())
             })();
-            // The stored bytes must be the ones the entry lists.
             let linked = copied.and_then(|()| {
                 let listed: Vec<_> = files
                     .iter()
                     .filter(|(_, h)| !h.is_empty())
                     .cloned()
                     .collect();
-                self.link_new_object(&tmp, &listed).map_err(|e| {
-                    if e.kind() == io::ErrorKind::InvalidData {
-                        io::Error::new(io::ErrorKind::Interrupted, e.to_string())
-                    } else {
-                        e
-                    }
-                })
+                self.link_new_object(&tmp, &listed)
             });
             if let Err(e) = linked {
                 let _ = fs::remove_dir_all(&tmp);
@@ -626,16 +621,15 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_does_not_match_its_hash_is_not_linked() {
+    fn a_blob_of_another_size_is_not_linked() {
         let base = std::env::temp_dir().join(format!("oil-blob-bad-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(&base).unwrap();
+        fs::create_dir_all(base.join("blobs/ab")).unwrap();
+        fs::write(base.join("blobs/ab/abcd"), vec![1u8; 4096]).unwrap();
         let f = base.join("x.rlib");
         fs::write(&f, vec![1u8; 8192]).unwrap();
-        let err = link_blob(&base, &f, Some("not-its-hash")).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(link_blob(&base, &f, Some("abcd")).unwrap(), 0);
         assert_eq!(fs::metadata(&f).unwrap().nlink(), 1);
-        assert!(!base.join("blobs").exists());
         let _ = fs::remove_dir_all(&base);
     }
 }
