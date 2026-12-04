@@ -58,6 +58,9 @@ pub struct Plan {
     /// `CACHEDIR.TAG` files Cargo wrote below the target dir (e.g. in
     /// `x86_64-apple-darwin/`).
     pub cachedir_tags: Vec<PathBuf>,
+    /// The workspace root the units were keyed with (`{R}` in portable keys).
+    #[serde(default)]
+    pub root: Option<PathBuf>,
 }
 
 pub fn plan_path(store_root: &Path, cwd: &Path, args: &[String]) -> PathBuf {
@@ -192,15 +195,17 @@ pub fn record(
     let exe = std::env::current_exe()?;
     let (live_keys, mut fp_dirs, run_dirs) = loop {
         let t_cargo = std::time::Instant::now();
-        let report = crate::cargo_msgs::run(
-            cwd,
-            args,
-            &[
-                ("RUSTC_WRAPPER", exe.as_os_str()),
-                ("OAKOIL_WRAPPER", "1".as_ref()),
-                ("OAKOIL_TARGET", target.as_os_str()),
-            ],
-        )?;
+        let mut env: Vec<(&str, &std::ffi::OsStr)> = vec![
+            ("RUSTC_WRAPPER", exe.as_os_str()),
+            ("OAKOIL_WRAPPER", "1".as_ref()),
+            ("OAKOIL_TARGET", target.as_os_str()),
+        ];
+        // An empty value keeps a parent's OAKOIL_ROOT from leaking in.
+        env.push((
+            crate::store::ROOT_ENV,
+            crate::store::portable_root().unwrap_or("").as_ref(),
+        ));
+        let report = crate::cargo_msgs::run(cwd, args, &env)?;
         if std::env::var_os("OAKOIL_TRACE").is_some() {
             eprintln!(
                 "oil-trace: cargo run {:.3}s ({} units)",
@@ -406,6 +411,7 @@ pub fn record(
             .map(|e| e.path().join("CACHEDIR.TAG"))
             .filter(|p| p.is_file())
             .collect(),
+        root: crate::store::portable_root().map(PathBuf::from),
     };
     Ok(Some(Recorded {
         plan,

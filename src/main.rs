@@ -321,6 +321,7 @@ fn try_build(mut cargo_args: Vec<String>) -> std::io::Result<ExitCode> {
                 replan_reason = Some(why.to_string());
             }
             None => {
+                store::init_checkout_root(p.root.as_deref());
                 let ctx = unit::Ctx::new(p.target.clone(), hc)?;
                 // Cargo's build-dir lock: a stock cargo on this target waits
                 // for the replay, and the replay for it.
@@ -373,7 +374,8 @@ fn try_build(mut cargo_args: Vec<String>) -> std::io::Result<ExitCode> {
         }
     }
 
-    let target = target_dir(&cwd)?;
+    let (target, root) = target_dir(&cwd)?;
+    store::init_checkout_root(root.as_deref());
     // Cargo creates the target dir itself (CACHEDIR.TAG, Time Machine
     // exclusion); Oak Oil only adds `oakoil/` inside it afterwards.
     let oil_dir = target.join("oakoil");
@@ -434,15 +436,18 @@ fn try_build(mut cargo_args: Vec<String>) -> std::io::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn target_dir(cwd: &Path) -> std::io::Result<PathBuf> {
-    if let Some(t) = std::env::var_os("CARGO_TARGET_DIR") {
-        return Ok(cwd.join(t));
-    }
+/// The target dir, and the workspace root (the checkout's root for keys
+/// shared across checkouts).
+fn target_dir(cwd: &Path) -> std::io::Result<(PathBuf, Option<PathBuf>)> {
     let out = std::process::Command::new("cargo")
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .current_dir(cwd)
         .output()?;
+    let env_target = std::env::var_os("CARGO_TARGET_DIR").map(|t| cwd.join(t));
     if !out.status.success() {
+        if let Some(t) = env_target {
+            return Ok((t, None));
+        }
         // Cargo's own message (a broken manifest, a missing path dependency)
         return Err(std::io::Error::other(format!(
             "cargo metadata failed:\n{}",
@@ -451,16 +456,21 @@ fn target_dir(cwd: &Path) -> std::io::Result<PathBuf> {
     }
     let v: serde_json::Value =
         serde_json::from_slice(&out.stdout).map_err(std::io::Error::other)?;
-    v["target_directory"]
-        .as_str()
-        .map(PathBuf::from)
-        .ok_or_else(|| std::io::Error::other("no target_directory"))
+    let root = v["workspace_root"].as_str().map(PathBuf::from);
+    let target = match env_target {
+        Some(t) => t,
+        None => v["target_directory"]
+            .as_str()
+            .map(PathBuf::from)
+            .ok_or_else(|| std::io::Error::other("no target_directory"))?,
+    };
+    Ok((target, root))
 }
 
 fn clean_cmd(rest: &[String]) -> ExitCode {
     let run = || -> std::io::Result<bool> {
         let cwd = std::env::current_dir()?;
-        let target = target_dir(&cwd)?;
+        let (target, _) = target_dir(&cwd)?;
         let mut commands = Vec::new();
         let mut it = rest.iter();
         let mut apply = false;

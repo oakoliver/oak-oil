@@ -124,12 +124,61 @@ pub fn dedup_object(root: &Path, dir: &Path) -> io::Result<u64> {
     Ok(added)
 }
 
+/// The checkout's root (the Cargo workspace root) is written as a token
+/// too, so a unit built with `trim-paths` whose outputs hold no path of the
+/// checkout can be reused by another checkout of the same project.
+pub const ROOT_TOKEN: &str = "{R}";
+
+static ROOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// Env var that hands the root to the rustc wrapper and the store drain.
+pub const ROOT_ENV: &str = "OAKOIL_ROOT";
+
+/// The front end sets the root once, before any key is computed.
+/// `OAKOIL_PORTABLE=0` turns sharing across checkouts off.
+pub fn init_checkout_root(root: Option<&Path>) {
+    let off = std::env::var("OAKOIL_PORTABLE").is_ok_and(|v| v == "0");
+    let _ = ROOT.set(
+        root.filter(|_| !off)
+            .map(|r| r.to_string_lossy().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty()),
+    );
+}
+
+/// The checkout's root: set by `init_checkout_root`, or (in the wrapper and
+/// the drain) taken from `OAKOIL_ROOT`.
+pub fn portable_root() -> Option<&'static str> {
+    ROOT.get_or_init(|| {
+        std::env::var(ROOT_ENV)
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.trim_end_matches('/').to_string())
+    })
+    .as_deref()
+}
+
+/// Outputs stored as text with the target dir (and portable root) replaced
+/// by tokens, rewritten on restore: rustc's dep-info, and the remap table
+/// rustc writes next to an artifact under `trim-paths` (Rust 1.101), which
+/// names the workspace and target dirs. Neither is compared by hash.
+pub fn is_text_sidecar(name: &str) -> bool {
+    name.ends_with(".d") || name.ends_with(".trim-paths.json")
+}
+
 pub fn norm(s: &str, target: &str) -> String {
-    s.replace(target, TARGET_TOKEN)
+    let s = s.replace(target, TARGET_TOKEN);
+    match portable_root() {
+        Some(r) => s.replace(r, ROOT_TOKEN),
+        None => s,
+    }
 }
 
 pub fn denorm(s: &str, target: &str) -> String {
-    s.replace(TARGET_TOKEN, target)
+    let s = s.replace(TARGET_TOKEN, target);
+    match portable_root() {
+        Some(r) => s.replace(ROOT_TOKEN, r),
+        None => s,
+    }
 }
 
 impl Store {
@@ -222,7 +271,11 @@ impl Store {
                 hc.get(Path::new(&denorm(p, target)))
                     .is_ok_and(|now| &now == h)
             });
-            let env_ok = e.env.iter().all(|(k, v)| env_get(k) == *v);
+            // Values are compared with the target dir and checkout root as
+            // tokens: an OUT_DIR names the checkout it was recorded in.
+            let env_ok = e.env.iter().all(|(k, v)| {
+                env_get(k).map(|now| norm(&now, target)) == v.as_deref().map(|v| norm(v, target))
+            });
             if inputs_ok && env_ok && self.complete(&e) {
                 return Some(e);
             }
@@ -236,14 +289,14 @@ impl Store {
     /// or name files that an existing object of the same id lacked.
     fn complete(&self, e: &Entry) -> bool {
         let obj = self.object_dir(&e.obj);
-        e.files.iter().any(|(n, _)| !n.ends_with(".d"))
+        e.files.iter().any(|(n, _)| !is_text_sidecar(n))
             && e.files.iter().all(|(n, _)| obj.join(n).is_file())
     }
 
     /// True when `out_dir` already holds exactly this entry's outputs.
     pub fn is_present(&self, e: &Entry, out_dir: &Path, hc: &HashCache) -> bool {
         e.files.iter().all(|(name, h)| {
-            name.ends_with(".d") && out_dir.join(name).is_file()
+            is_text_sidecar(name) && out_dir.join(name).is_file()
                 || hc.get(&out_dir.join(name)).is_ok_and(|now| &now == h)
         })
     }
@@ -264,7 +317,7 @@ impl Store {
         for (name, h) in &e.files {
             let dst = out_dir.join(name);
             let _ = fs::remove_file(&dst);
-            if name.ends_with(".d") {
+            if is_text_sidecar(name) {
                 fs::write(&dst, denorm(&fs::read_to_string(obj.join(name))?, target))?;
             } else {
                 self.count_restored(fs::copy(obj.join(name), &dst)?);
@@ -273,7 +326,7 @@ impl Store {
             }
         }
         // Rewritten .d files and seeded hashes are newer than the clones.
-        for (name, _) in e.files.iter().filter(|(n, _)| n.ends_with(".d")) {
+        for (name, _) in e.files.iter().filter(|(n, _)| is_text_sidecar(n)) {
             File::options()
                 .write(true)
                 .open(out_dir.join(name))?
@@ -337,7 +390,7 @@ impl Store {
         if final_dir.is_dir() {
             for p in outputs {
                 let name = p.file_name().unwrap().to_string_lossy().to_string();
-                let h = if name.ends_with(".d") {
+                let h = if is_text_sidecar(&name) {
                     String::new()
                 } else {
                     hc.get(p)?
@@ -355,7 +408,7 @@ impl Store {
             let copied = (|| -> io::Result<()> {
                 for p in outputs {
                     let name = p.file_name().unwrap().to_string_lossy().to_string();
-                    if name.ends_with(".d") {
+                    if is_text_sidecar(&name) {
                         fs::write(tmp.join(&name), norm(&fs::read_to_string(p)?, target))?;
                         files.push((name, String::new()));
                     } else {
@@ -384,6 +437,10 @@ impl Store {
                 let _ = fs::remove_dir_all(&tmp); // another process stored it first
             }
         }
+        let env = env
+            .into_iter()
+            .map(|(k, v)| (k, v.map(|v| norm(&v, target))))
+            .collect();
         let entry = Entry {
             obj: obj.clone(),
             inputs,

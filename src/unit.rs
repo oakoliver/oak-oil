@@ -221,6 +221,23 @@ impl Ctx {
     /// The manifest key: everything about a unit known before it runs.
     /// `None` = not cacheable (a dependency we cannot account for).
     pub fn manifest_key(&self, rec: &Record, inv: &Invocation) -> io::Result<Option<String>> {
+        self.key(rec, inv, false)
+    }
+
+    /// Under `trim-paths` (Cargo passes `--remap-path-scope`): the key of
+    /// this unit with no path of the checkout in it (proc-macro dependencies
+    /// named by their inputs). A compile is stored under it only if its
+    /// outputs hold no path of the checkout.
+    pub fn portable_key(&self, rec: &Record, inv: &Invocation) -> io::Result<Option<String>> {
+        if crate::store::portable_root().is_none()
+            || !rec.args.iter().any(|a| a.contains("remap-path-scope"))
+        {
+            return Ok(None);
+        }
+        self.key(rec, inv, true)
+    }
+
+    fn key(&self, rec: &Record, inv: &Invocation, portable: bool) -> io::Result<Option<String>> {
         let t = self.target_s.as_str();
         let mut h = blake3::Hasher::new();
         let mut put = |s: &str| {
@@ -229,7 +246,7 @@ impl Ctx {
         };
         put("oil-key-v1");
         put(&self.rustc_info(&rec.rustc)?);
-        if !self.shareable(rec, inv) {
+        if !portable && !self.shareable(rec, inv) {
             put(t);
         }
         put(&norm(&rec.cwd.to_string_lossy(), t));
@@ -241,8 +258,24 @@ impl Ctx {
             put(&norm(v, t));
         }
         for e in &inv.externs {
-            let Ok(hash) = self.hc.get(e) else {
-                return Ok(None);
+            // A proc-macro's bytes name the objects it was linked from in
+            // this checkout; what its dependents get from it is fixed by its
+            // own inputs, so the portable key names it by those.
+            let by_inputs = if portable && e.extension().is_some_and(|x| x == "dylib" || x == "so")
+            {
+                self.record(&record_key_of(e)).and_then(|r| {
+                    let i = r.invocation()?;
+                    self.key(&r, &i, true).ok().flatten()
+                })
+            } else {
+                None
+            };
+            let hash = match by_inputs {
+                Some(k) => format!("inputs:{k}"),
+                None => match self.hc.get(e) {
+                    Ok(h) => h,
+                    Err(_) => return Ok(None),
+                },
             };
             put(&norm(&e.to_string_lossy(), t));
             put(&hash);
@@ -451,13 +484,15 @@ pub fn run_unit(
     PHASES.with(|p| p.set([0.0; 5]));
     let t_key = std::time::Instant::now();
     let mkey = ctx.manifest_key(rec, &inv)?;
+    let pkey = ctx.portable_key(rec, &inv)?;
     phase(0, t_key);
     let t_lookup = std::time::Instant::now();
     let env_get = |k: &str| rec.env_get(k);
 
-    let found = mkey
-        .as_ref()
-        .and_then(|mkey| ctx.store.lookup(mkey, t, &ctx.hc, &env_get));
+    let found = pkey
+        .iter()
+        .chain(mkey.iter())
+        .find_map(|k| ctx.store.lookup(k, t, &ctx.hc, &env_get));
     phase(1, t_lookup);
     if let Some(e) = found {
         // Under Cargo (the wrapper) Cargo has decided this unit must be
@@ -542,6 +577,7 @@ pub fn run_unit(
         let d = depinfo::parse(&text, &rec.cwd, &inv.out_dir);
         let job = PutJob {
             mkey,
+            pkey,
             inputs: d.files,
             env: d.env,
             out_dir: inv.out_dir.clone(),
@@ -569,6 +605,9 @@ pub fn run_unit(
 #[derive(Serialize, Deserialize)]
 pub struct PutJob {
     mkey: String,
+    /// `Ctx::portable_key`; used when the outputs hold no path of the checkout.
+    #[serde(default)]
+    pkey: Option<String>,
     inputs: Vec<PathBuf>,
     env: Vec<(String, Option<String>)>,
     out_dir: PathBuf,
@@ -702,9 +741,13 @@ impl Ctx {
             let Ok(h) = self.hc.get(f) else { return Ok(()) };
             inputs.push((norm(&f.to_string_lossy(), t), h));
         }
+        let key = match &job.pkey {
+            Some(p) if !outputs.iter().any(|o| self.holds_checkout_path(o)) => p,
+            _ => &job.mkey,
+        };
         self.store
             .put(
-                &job.mkey, inputs, job.env, &outputs, job.stderr, t, &self.hc, job.end,
+                key, inputs, job.env, &outputs, job.stderr, t, &self.hc, job.end,
             )
             .map(drop)
             .or_else(|e| {
@@ -714,6 +757,33 @@ impl Ctx {
                     Err(e)
                 }
             })
+    }
+}
+
+impl Ctx {
+    /// An output (not a text sidecar, which the store rewrites) that names
+    /// the checkout's root or the target dir (which may sit elsewhere): the
+    /// same unit in another checkout would differ.
+    fn holds_checkout_path(&self, p: &Path) -> bool {
+        let Some(root) = crate::store::portable_root() else {
+            return true;
+        };
+        if p.file_name()
+            .is_some_and(|n| crate::store::is_text_sidecar(&n.to_string_lossy()))
+        {
+            return false;
+        }
+        let mut needles = vec![root.to_string(), self.target_s.clone()];
+        for d in [Path::new(root), self.target.as_path()] {
+            if let Ok(c) = fs::canonicalize(d) {
+                needles.push(c.to_string_lossy().to_string());
+            }
+        }
+        fs::read(p).map_or(true, |b| {
+            needles
+                .iter()
+                .any(|n| memchr::memmem::find(&b, n.as_bytes()).is_some())
+        })
     }
 }
 

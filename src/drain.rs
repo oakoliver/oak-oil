@@ -23,6 +23,9 @@ struct Batch {
     /// A plan whose snapshots of Cargo state still need storing.
     #[serde(default)]
     plan: Option<PathBuf>,
+    /// The checkout's root the jobs were keyed with.
+    #[serde(default)]
+    root: Option<PathBuf>,
 }
 
 fn spool_dir(target: &Path) -> PathBuf {
@@ -63,6 +66,7 @@ pub fn after_record(target: &Path, plan: &Path) -> io::Result<()> {
         target: target.to_path_buf(),
         jobs,
         plan: Some(plan.to_path_buf()),
+        root: crate::store::portable_root().map(PathBuf::from),
     };
     if std::env::var_os("OAKOIL_SYNC_STORE").is_some() {
         return process(batch);
@@ -86,6 +90,7 @@ pub fn spawn(ctx: &Ctx) -> io::Result<()> {
             target: ctx.target.clone(),
             jobs,
             plan: None,
+            root: crate::store::portable_root().map(PathBuf::from),
         },
     )
 }
@@ -129,6 +134,7 @@ pub fn run(batch_file: &Path) -> io::Result<()> {
 fn process(batch: Batch) -> io::Result<()> {
     let t0 = Instant::now();
     let u0 = crate::stats::Usage::now();
+    crate::store::init_checkout_root(batch.root.as_deref());
     let ctx = Ctx::new(batch.target, HashCache::default())?;
     let jobs = std::thread::available_parallelism().map_or(4, |n| n.get() / 2);
     let n_jobs = batch.jobs.len();
