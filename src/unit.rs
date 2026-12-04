@@ -615,7 +615,12 @@ impl Ctx {
         std::thread::scope(|s| {
             for _ in 0..jobs.max(1) {
                 s.spawn(|| {
-                    while let Some(job) = queue.lock().unwrap().pop() {
+                    loop {
+                        // `let else` drops the guard here; a `while let`
+                        // would hold it through the put and run one at a time.
+                        let Some(job) = queue.lock().unwrap().pop() else {
+                            break;
+                        };
                         let _ = self.complete_put(job); // the store is a cache
                     }
                 });
