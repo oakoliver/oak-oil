@@ -124,15 +124,32 @@ pub fn dedup_object(root: &Path, dir: &Path) -> io::Result<u64> {
     Ok(added)
 }
 
-/// Experimental (`OAKOIL_PORTABLE_ROOT=<dir>`): the checkout's root is
-/// written as a token too, so a unit whose outputs hold no path of the
+/// The checkout's root (the Cargo workspace root) is written as a token
+/// too, so a unit built with `trim-paths` whose outputs hold no path of the
 /// checkout can be reused by another checkout of the same project.
 pub const ROOT_TOKEN: &str = "{R}";
 
+static ROOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// Env var that hands the root to the rustc wrapper and the store drain.
+pub const ROOT_ENV: &str = "OAKOIL_ROOT";
+
+/// The front end sets the root once, before any key is computed.
+/// `OAKOIL_PORTABLE=0` turns sharing across checkouts off.
+pub fn init_checkout_root(root: Option<&Path>) {
+    let off = std::env::var("OAKOIL_PORTABLE").is_ok_and(|v| v == "0");
+    let _ = ROOT.set(
+        root.filter(|_| !off)
+            .map(|r| r.to_string_lossy().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty()),
+    );
+}
+
+/// The checkout's root: set by `init_checkout_root`, or (in the wrapper and
+/// the drain) taken from `OAKOIL_ROOT`.
 pub fn portable_root() -> Option<&'static str> {
-    static ROOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
-        std::env::var("OAKOIL_PORTABLE_ROOT")
+        std::env::var(ROOT_ENV)
             .ok()
             .filter(|s| !s.is_empty())
             .map(|s| s.trim_end_matches('/').to_string())
@@ -254,7 +271,11 @@ impl Store {
                 hc.get(Path::new(&denorm(p, target)))
                     .is_ok_and(|now| &now == h)
             });
-            let env_ok = e.env.iter().all(|(k, v)| env_get(k) == *v);
+            // Values are compared with the target dir and checkout root as
+            // tokens: an OUT_DIR names the checkout it was recorded in.
+            let env_ok = e.env.iter().all(|(k, v)| {
+                env_get(k).map(|now| norm(&now, target)) == v.as_deref().map(|v| norm(v, target))
+            });
             if inputs_ok && env_ok && self.complete(&e) {
                 return Some(e);
             }
@@ -416,6 +437,10 @@ impl Store {
                 let _ = fs::remove_dir_all(&tmp); // another process stored it first
             }
         }
+        let env = env
+            .into_iter()
+            .map(|(k, v)| (k, v.map(|v| norm(&v, target))))
+            .collect();
         let entry = Entry {
             obj: obj.clone(),
             inputs,

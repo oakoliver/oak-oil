@@ -224,11 +224,14 @@ impl Ctx {
         self.key(rec, inv, false)
     }
 
-    /// With `OAKOIL_PORTABLE_ROOT`: the key of this unit with no path of the
-    /// checkout in it (proc-macro dependencies named by their inputs). A compile is
-    /// stored under it only if its outputs hold no path of the checkout.
+    /// Under `trim-paths` (Cargo passes `--remap-path-scope`): the key of
+    /// this unit with no path of the checkout in it (proc-macro dependencies
+    /// named by their inputs). A compile is stored under it only if its
+    /// outputs hold no path of the checkout.
     pub fn portable_key(&self, rec: &Record, inv: &Invocation) -> io::Result<Option<String>> {
-        if crate::store::portable_root().is_none() {
+        if crate::store::portable_root().is_none()
+            || !rec.args.iter().any(|a| a.contains("remap-path-scope"))
+        {
             return Ok(None);
         }
         self.key(rec, inv, true)
@@ -739,7 +742,7 @@ impl Ctx {
             inputs.push((norm(&f.to_string_lossy(), t), h));
         }
         let key = match &job.pkey {
-            Some(p) if !outputs.iter().any(|o| holds_checkout_path(o)) => p,
+            Some(p) if !outputs.iter().any(|o| self.holds_checkout_path(o)) => p,
             _ => &job.mkey,
         };
         self.store
@@ -757,20 +760,31 @@ impl Ctx {
     }
 }
 
-/// An output (not a text sidecar, which the store rewrites) that names the
-/// checkout's root: the same unit in another checkout would differ.
-fn holds_checkout_path(p: &Path) -> bool {
-    let Some(root) = crate::store::portable_root() else {
-        return true;
-    };
-    if p.file_name()
-        .is_some_and(|n| crate::store::is_text_sidecar(&n.to_string_lossy()))
-    {
-        return false;
+impl Ctx {
+    /// An output (not a text sidecar, which the store rewrites) that names
+    /// the checkout's root or the target dir (which may sit elsewhere): the
+    /// same unit in another checkout would differ.
+    fn holds_checkout_path(&self, p: &Path) -> bool {
+        let Some(root) = crate::store::portable_root() else {
+            return true;
+        };
+        if p.file_name()
+            .is_some_and(|n| crate::store::is_text_sidecar(&n.to_string_lossy()))
+        {
+            return false;
+        }
+        let mut needles = vec![root.to_string(), self.target_s.clone()];
+        for d in [Path::new(root), self.target.as_path()] {
+            if let Ok(c) = fs::canonicalize(d) {
+                needles.push(c.to_string_lossy().to_string());
+            }
+        }
+        fs::read(p).map_or(true, |b| {
+            needles
+                .iter()
+                .any(|n| memchr::memmem::find(&b, n.as_bytes()).is_some())
+        })
     }
-    fs::read(p).map_or(true, |b| {
-        memchr::memmem::find(&b, root.as_bytes()).is_some()
-    })
 }
 
 /// Streams rustc's stderr (signalling the `.rmeta` notice) and waits.
