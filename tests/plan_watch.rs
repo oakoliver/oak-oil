@@ -171,7 +171,14 @@ fn toolchain_replaced_in_place_replans() {
 fn replay_waits_for_cargos_build_lock() {
     let ws = Ws::new("replay_waits_for_cargos_build_lock");
     assert_eq!(ws.build().0, "one none");
-    let lock_file = ws.target.join("debug").join(".cargo-build-lock");
+    // Cargo 1.100 has `.cargo-build-lock`; before the build-dir split, only
+    // `.cargo-lock`.
+    let debug = ws.target.join("debug");
+    let lock_file = [".cargo-build-lock", ".cargo-lock"]
+        .map(|n| debug.join(n))
+        .into_iter()
+        .find(|p| p.is_file())
+        .expect("no Cargo lock file in the profile dir");
     let held = fs::File::open(&lock_file).unwrap();
     held.lock().unwrap();
 
