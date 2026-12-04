@@ -117,7 +117,12 @@ pub fn run(store_root: &Path, limits: &Limits, dry_run: bool) -> io::Result<Repo
         clear_tmp(&store_root.join("tmp"), now);
         dedup_objects(store_root)?;
     }
-    let objects = scan_objects(&store_root.join("objects"))?;
+    let mut objects = scan_objects(&store_root.join("objects"))?;
+    if dry_run {
+        // The real run deduplicates first, which can bring the store under
+        // the limit: size objects as they will be after it.
+        simulate_dedup(store_root, &mut objects);
+    }
     let mut r = Report {
         objects: objects.len(),
         bytes: objects.iter().map(|o| o.bytes).sum(),
@@ -258,6 +263,60 @@ fn dedup_objects(store_root: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// What `dedup_objects` would do to each object's size, without linking
+/// anything: files of objects not deduplicated yet are hashed and counted as
+/// links to their blob, sharing its bytes with every other link (as
+/// `dir_bytes` counts them afterwards). Objects already deduplicated keep
+/// their size, so a blob that gains links leaves them slightly overcounted.
+fn simulate_dedup(store_root: &Path, objects: &mut [Object]) {
+    struct File {
+        obj: usize,
+        hash: String,
+        bytes: u64,
+    }
+    let mut files = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        if o.dir.join(DEDUP_MARK).exists() {
+            continue;
+        }
+        let mut stack = vec![o.dir.clone()];
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = fs::read_dir(&d) else { continue };
+            for e in rd.filter_map(Result::ok) {
+                let Ok(m) = e.metadata() else { continue };
+                if m.is_dir() {
+                    stack.push(e.path());
+                } else if m.is_file() && m.nlink() == 1 && m.len() >= crate::store::BLOB_MIN {
+                    let blob_len = |h: &str| {
+                        fs::metadata(crate::store::blob_path(store_root, h)).map(|b| b.len())
+                    };
+                    if let Ok(hash) = crate::hashing::hash_file(&e.path())
+                        // a blob of another size is left alone, as link_blob does
+                        && blob_len(&hash).map_or(true, |l| l == m.len())
+                    {
+                        files.push(File {
+                            obj: i,
+                            hash,
+                            bytes: m.blocks() * 512,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    // links per blob after dedup: the ones objects have now, plus the new
+    let mut links: std::collections::HashMap<&str, u64> = Default::default();
+    for f in &files {
+        let now = fs::metadata(crate::store::blob_path(store_root, &f.hash))
+            .map_or(0, |b| b.nlink().saturating_sub(1));
+        *links.entry(&f.hash).or_insert(now) += 1;
+    }
+    for f in &files {
+        let o = &mut objects[f.obj];
+        o.bytes = o.bytes - f.bytes + f.bytes / links[f.hash.as_str()];
+    }
 }
 
 /// Blobs no object links to any more.
@@ -476,6 +535,33 @@ mod tests {
         assert_eq!(sweep_blobs(&root.join("blobs")), 0);
         fs::remove_dir_all(root.join("objects/aa/aa2")).unwrap();
         assert_eq!(sweep_blobs(&root.join("blobs")), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dry_run_counts_dedup() {
+        let root = std::env::temp_dir().join(format!("oil-gc-dry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["objects/aa/aa1", "objects/aa/aa2", "blobs"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        // two copies of one file, not deduplicated yet: 2 MiB now, 1 MiB after
+        let f1 = root.join("objects/aa/aa1/libx.rlib");
+        fs::write(&f1, vec![5u8; 1 << 20]).unwrap();
+        fs::copy(&f1, root.join("objects/aa/aa2/libx.rlib")).unwrap();
+        let limits = Limits {
+            max_age: Duration::from_secs(365 * 86_400),
+            max_bytes: 3 << 19, // 1.5 MiB
+        };
+        let dry = run(&root, &limits, true).unwrap();
+        assert_eq!(dry.removed, 0, "dry run must see the store after dedup");
+        assert!(dry.bytes < 3 << 19, "{}", dry.bytes);
+        assert!(
+            !root.join("objects/aa/aa1").join(DEDUP_MARK).exists(),
+            "dry run linked"
+        );
+        let real = run(&root, &limits, false).unwrap();
+        assert_eq!(real.removed, dry.removed);
         let _ = fs::remove_dir_all(&root);
     }
 }

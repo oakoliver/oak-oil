@@ -67,11 +67,16 @@ recompiled nothing. More detail: [docs/findings.md](docs/findings.md).
 1. **Plan.** The first `cargo oil build` runs stock Cargo with Oak Oil as
    `RUSTC_WRAPPER` and records every rustc invocation (command, env,
    outputs). The plan is rebuilt only when manifests, the lockfile, configs,
-   the toolchain, env or build-script inputs change. Env includes every
-   variable a crate reads with `env!`/`option_env!` (from rustc's dep-info)
-   and every `rerun-if-env-changed` variable of a build script.
+   the toolchain, env or build-script inputs change. The toolchain includes
+   its `rustc` and `cargo` binaries, so an in-place `rustup update` re-plans.
+   Build-script inputs include every `rerun-if-changed` path, also outside
+   the package. Env includes every variable a crate reads with
+   `env!`/`option_env!` (from rustc's dep-info) and every
+   `rerun-if-env-changed` variable of a build script.
 2. **Execute.** Later builds run the plan with Oak Oil's scheduler:
-   `.rmeta` pipelining, a Cargo-style jobserver, critical path first.
+   `.rmeta` pipelining, a Cargo-style jobserver, critical path first. The
+   executor holds Cargo's build-directory lock, so a stock `cargo` on the
+   same target dir waits for it, and it for Cargo.
 3. **Freshness.** A unit whose inputs and outputs are unchanged (size,
    mtime, inode) is skipped without reading anything. A changed unit gets a
    content key: rustc version, command, env, dependency contents, and the

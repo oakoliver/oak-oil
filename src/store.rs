@@ -57,7 +57,7 @@ pub struct Store {
 /// Files below this size are not linked to blobs: they take a block either
 /// way, and a few small files (empty ones) are in almost every object, more
 /// than ext4's 65,000 links per inode.
-const BLOB_MIN: u64 = 4096;
+pub const BLOB_MIN: u64 = 4096;
 
 /// Written into an object dir once its files are linked to blobs.
 pub const DEDUP_MARK: &str = ".blobs";

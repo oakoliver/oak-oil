@@ -19,9 +19,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// 9: `watch_env` also holds every variable a unit read through
-/// `env!`/`option_env!` and every `rerun-if-env-changed` variable; plans
-/// recorded before cannot tell such a change, so they are re-recorded.
-const PLAN_VERSION: u32 = 9;
+/// `env!`/`option_env!` and every `rerun-if-env-changed` variable.
+/// 10: `watch_stamps` also holds the toolchain binaries (an in-place
+/// `rustup update` replaces them) and every `rerun-if-changed` path outside
+/// the package. Plans recorded before cannot tell such a change, so they are
+/// re-recorded.
+const PLAN_VERSION: u32 = 10;
+
+/// `watch_stamps` length of a path that did not exist at record time: the
+/// plan holds while it stays absent.
+const ABSENT: u64 = u64::MAX;
 
 #[derive(Serialize, Deserialize)]
 pub struct Plan {
@@ -81,8 +88,9 @@ impl Plan {
         }
         for (p, len, mtime) in &self.watch_stamps {
             match fs::metadata(p) {
-                Ok(m) if m.len() == *len && m.mtime() == *mtime => {}
-                _ => return Some(format!("build-script input {} changed", p.display())),
+                Err(_) if *len == ABSENT => {}
+                Ok(m) if *len != ABSENT && m.len() == *len && m.mtime() == *mtime => {}
+                _ => return Some(format!("{} changed", p.display())),
             }
         }
         if !self.units.iter().all(|k| {
@@ -357,7 +365,21 @@ pub fn record(
     if trace {
         eprintln!("oil-trace: env deps {:.3}s", t_plan.elapsed().as_secs_f64());
     }
-    let (watch_files, watch_stamps) = watch_inputs(cwd, target, hc)?;
+    let (watch_files, mut watch_stamps) = watch_inputs(cwd, target, hc, &build_runs)?;
+    // The toolchain itself: units hold the real rustc path
+    // (`~/.rustup/toolchains/<name>/bin/rustc`), which an in-place
+    // `rustup update` replaces, along with the `cargo` next to it.
+    let mut tools: Vec<PathBuf> = recs
+        .iter()
+        .flat_map(|r| [r.rustc.clone(), r.rustc.with_file_name("cargo")])
+        .collect();
+    tools.sort();
+    tools.dedup();
+    for t in tools {
+        if let Ok(m) = fs::metadata(&t) {
+            watch_stamps.push((t, m.len(), m.mtime()));
+        }
+    }
     if trace {
         eprintln!(
             "oil-trace: watch inputs {:.3}s",
@@ -421,6 +443,16 @@ fn env_dep_names(dep_info: &str) -> impl Iterator<Item = String> + '_ {
     dep_info.lines().filter_map(|l| {
         let rest = l.strip_prefix("# env-dep:")?;
         Some(rest.split_once('=').map_or(rest, |(k, _)| k).to_string())
+    })
+}
+
+fn rerun_if_changed(output: &str) -> impl Iterator<Item = &str> + '_ {
+    output.lines().filter_map(|l| {
+        let rest = l
+            .strip_prefix("cargo::rerun-if-changed=")
+            .or_else(|| l.strip_prefix("cargo:rerun-if-changed="))?;
+        let p = rest.trim();
+        (!p.is_empty()).then_some(p)
     })
 }
 
@@ -504,11 +536,13 @@ fn find_uplifts(recs: &[Record]) -> Vec<(PathBuf, PathBuf)> {
 type WatchFiles = Vec<(PathBuf, String)>;
 type WatchStamps = Vec<(PathBuf, u64, i64)>;
 
-/// Files whose change makes Cargo plan differently.
+/// Files whose change makes Cargo plan differently, or makes it re-run a
+/// build script.
 fn watch_inputs(
     cwd: &Path,
     target: &Path,
     hc: &HashCache,
+    build_runs: &[(PathBuf, String)],
 ) -> io::Result<(WatchFiles, WatchStamps)> {
     let mut files: Vec<PathBuf> = Vec::new();
     let mut stamps = Vec::new();
@@ -524,6 +558,9 @@ fn watch_inputs(
         .map(PathBuf::from)
         .unwrap_or_else(|| cwd.to_path_buf());
     files.push(root.join("Cargo.lock"));
+    // local package name -> dir, and the dirs already stamped whole
+    let mut local_dirs: HashMap<String, PathBuf> = HashMap::new();
+    let mut stamped_dirs: Vec<PathBuf> = Vec::new();
     for pkg in meta["packages"]
         .as_array()
         .into_iter()
@@ -538,11 +575,49 @@ fn watch_inputs(
                 .flatten()
                 .any(|k| k == "custom-build")
         });
-        if has_build_script && let Some(dir) = manifest.parent() {
-            stamp_tree(dir, target, &mut stamps);
+        if let Some(dir) = manifest.parent() {
+            if let Some(name) = pkg["name"].as_str() {
+                local_dirs.insert(name.to_string(), dir.to_path_buf());
+            }
+            if has_build_script {
+                stamp_tree(dir, target, &mut stamps);
+                stamped_dirs.push(dir.to_path_buf());
+            }
         }
         files.push(manifest);
     }
+    // `rerun-if-changed` paths outside the package (a sibling `proto/` dir, a
+    // system header): Cargo re-runs the script when they change. Relative
+    // paths are relative to the package dir; a registry package's relative
+    // paths stay inside its immutable source.
+    for (dir, _) in build_runs {
+        let Ok(text) = fs::read_to_string(dir.join("output"))
+            .or_else(|_| fs::read_to_string(dir.join("stdout")))
+        else {
+            continue;
+        };
+        let pkg_dir = crate::cargo_msgs::run_dir_package(dir).and_then(|n| local_dirs.get(&n));
+        for p in rerun_if_changed(&text) {
+            let p = Path::new(p);
+            let p = if p.is_absolute() {
+                lexical(p)
+            } else if let Some(d) = pkg_dir {
+                lexical(&d.join(p))
+            } else {
+                continue;
+            };
+            if p.starts_with(target) || stamped_dirs.iter().any(|d| p.starts_with(d)) {
+                continue;
+            }
+            match fs::metadata(&p) {
+                Ok(m) if m.is_dir() => stamp_tree(&p, target, &mut stamps),
+                Ok(m) => stamps.push((p, m.len(), m.mtime())),
+                Err(_) => stamps.push((p, ABSENT, 0)),
+            }
+        }
+    }
+    stamps.sort();
+    stamps.dedup();
     files.push(root.join("Cargo.toml"));
     for dir in root.ancestors() {
         for f in [
@@ -563,6 +638,24 @@ fn watch_inputs(
         (p, h)
     });
     Ok((watch_files.collect(), stamps))
+}
+
+/// `a/b/../c` as `a/c`, without touching the disk (the path may not exist).
+fn lexical(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn stamp_tree(dir: &Path, target: &Path, out: &mut Vec<(PathBuf, u64, i64)>) {
@@ -606,6 +699,15 @@ mod tests {
         assert_eq!(
             rerun_if_env_changed(o).collect::<Vec<_>>(),
             vec!["CC".to_string(), "PROTOC".to_string()]
+        );
+        let o = "cargo:rerun-if-changed=build.rs\ncargo::rerun-if-changed=../proto\ncargo:rerun-if-changed=\n";
+        assert_eq!(
+            rerun_if_changed(o).collect::<Vec<_>>(),
+            vec!["build.rs", "../proto"]
+        );
+        assert_eq!(
+            lexical(Path::new("/w/pkg/./../shared/a.txt")),
+            Path::new("/w/shared/a.txt")
         );
     }
 }

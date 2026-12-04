@@ -8,6 +8,7 @@ compile_error!(
     "Oak Oil supports macOS and Linux. See https://github.com/oakoliver/oak-oil#limitations"
 );
 
+mod buildlock;
 mod cargo_msgs;
 mod clean;
 mod depinfo;
@@ -154,7 +155,12 @@ fn gc_cmd(args: &[String]) -> ExitCode {
                 gc::human(r.removed_bytes),
             );
             eprintln!(
-                "oil: target dirs share blocks with the store (APFS clones), so the disk can gain less than that."
+                "oil: target dirs share blocks with the store ({}), so the disk can gain less than that.",
+                if cfg!(target_os = "macos") {
+                    "APFS clones"
+                } else {
+                    "reflinks, on btrfs or XFS"
+                }
             );
             ExitCode::SUCCESS
         }
@@ -316,7 +322,12 @@ fn try_build(mut cargo_args: Vec<String>) -> std::io::Result<ExitCode> {
             }
             None => {
                 let ctx = unit::Ctx::new(p.target.clone(), hc)?;
+                // Cargo's build-dir lock: a stock cargo on this target waits
+                // for the replay, and the replay for it.
+                let within: Vec<PathBuf> = p.fingerprints.iter().map(|(d, _)| d.clone()).collect();
+                let lock = buildlock::acquire(&p.target, &within);
                 let result = exec::run(&p, &ctx, jobs);
+                drop(lock);
                 let _ = ctx.hc.save(&hc_file);
                 match result {
                     Ok(s) => {

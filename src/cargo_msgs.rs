@@ -246,6 +246,17 @@ pub fn fingerprint_dir_by_id(profile: &Path, id: &str) -> Option<PathBuf> {
 }
 
 /// The fingerprint dir of a build-script run dir of either layout.
+/// Package name of a build-script run dir: `<unit dir>/run` (Cargo 1.100) or
+/// `<profile>/build/<pkg>-<id>`.
+pub fn run_dir_package(run_dir: &Path) -> Option<String> {
+    if run_dir.file_name()? == "run" {
+        return unit_dir(run_dir.parent()?).map(|(_, pkg, _)| pkg);
+    }
+    let name = run_dir.file_name()?.to_str()?;
+    let (pkg, id) = name.rsplit_once('-')?;
+    is_id(id).then(|| pkg.to_string())
+}
+
 pub fn run_fingerprint_dir(run_dir: &Path) -> Option<PathBuf> {
     if run_dir.file_name()? == "run" {
         let unit = run_dir.parent()?;
