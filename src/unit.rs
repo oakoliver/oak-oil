@@ -258,8 +258,7 @@ impl Ctx {
             // A proc-macro's bytes name the objects it was linked from in
             // this checkout; what its dependents get from it is fixed by its
             // own inputs, so the portable key names it by those.
-            let by_inputs = if portable
-                && e.extension().is_some_and(|x| x == "dylib" || x == "so")
+            let by_inputs = if portable && e.extension().is_some_and(|x| x == "dylib" || x == "so")
             {
                 self.record(&record_key_of(e)).and_then(|r| {
                     let i = r.invocation()?;
@@ -744,7 +743,9 @@ impl Ctx {
             _ => &job.mkey,
         };
         self.store
-            .put(key, inputs, job.env, &outputs, job.stderr, t, &self.hc, job.end)
+            .put(
+                key, inputs, job.env, &outputs, job.stderr, t, &self.hc, job.end,
+            )
             .map(drop)
             .or_else(|e| {
                 if e.kind() == io::ErrorKind::Interrupted {
@@ -756,13 +757,15 @@ impl Ctx {
     }
 }
 
-/// An output (not dep-info, which the store rewrites) that names the
+/// An output (not a text sidecar, which the store rewrites) that names the
 /// checkout's root: the same unit in another checkout would differ.
 fn holds_checkout_path(p: &Path) -> bool {
     let Some(root) = crate::store::portable_root() else {
         return true;
     };
-    if p.extension().is_some_and(|e| e == "d") {
+    if p.file_name()
+        .is_some_and(|n| crate::store::is_text_sidecar(&n.to_string_lossy()))
+    {
         return false;
     }
     fs::read(p).map_or(true, |b| {

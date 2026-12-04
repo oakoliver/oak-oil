@@ -140,6 +140,14 @@ pub fn portable_root() -> Option<&'static str> {
     .as_deref()
 }
 
+/// Outputs stored as text with the target dir (and portable root) replaced
+/// by tokens, rewritten on restore: rustc's dep-info, and the remap table
+/// rustc writes next to an artifact under `trim-paths` (Rust 1.101), which
+/// names the workspace and target dirs. Neither is compared by hash.
+pub fn is_text_sidecar(name: &str) -> bool {
+    name.ends_with(".d") || name.ends_with(".trim-paths.json")
+}
+
 pub fn norm(s: &str, target: &str) -> String {
     let s = s.replace(target, TARGET_TOKEN);
     match portable_root() {
@@ -260,14 +268,14 @@ impl Store {
     /// or name files that an existing object of the same id lacked.
     fn complete(&self, e: &Entry) -> bool {
         let obj = self.object_dir(&e.obj);
-        e.files.iter().any(|(n, _)| !n.ends_with(".d"))
+        e.files.iter().any(|(n, _)| !is_text_sidecar(n))
             && e.files.iter().all(|(n, _)| obj.join(n).is_file())
     }
 
     /// True when `out_dir` already holds exactly this entry's outputs.
     pub fn is_present(&self, e: &Entry, out_dir: &Path, hc: &HashCache) -> bool {
         e.files.iter().all(|(name, h)| {
-            name.ends_with(".d") && out_dir.join(name).is_file()
+            is_text_sidecar(name) && out_dir.join(name).is_file()
                 || hc.get(&out_dir.join(name)).is_ok_and(|now| &now == h)
         })
     }
@@ -288,7 +296,7 @@ impl Store {
         for (name, h) in &e.files {
             let dst = out_dir.join(name);
             let _ = fs::remove_file(&dst);
-            if name.ends_with(".d") {
+            if is_text_sidecar(name) {
                 fs::write(&dst, denorm(&fs::read_to_string(obj.join(name))?, target))?;
             } else {
                 self.count_restored(fs::copy(obj.join(name), &dst)?);
@@ -297,7 +305,7 @@ impl Store {
             }
         }
         // Rewritten .d files and seeded hashes are newer than the clones.
-        for (name, _) in e.files.iter().filter(|(n, _)| n.ends_with(".d")) {
+        for (name, _) in e.files.iter().filter(|(n, _)| is_text_sidecar(n)) {
             File::options()
                 .write(true)
                 .open(out_dir.join(name))?
@@ -361,7 +369,7 @@ impl Store {
         if final_dir.is_dir() {
             for p in outputs {
                 let name = p.file_name().unwrap().to_string_lossy().to_string();
-                let h = if name.ends_with(".d") {
+                let h = if is_text_sidecar(&name) {
                     String::new()
                 } else {
                     hc.get(p)?
@@ -379,7 +387,7 @@ impl Store {
             let copied = (|| -> io::Result<()> {
                 for p in outputs {
                     let name = p.file_name().unwrap().to_string_lossy().to_string();
-                    if name.ends_with(".d") {
+                    if is_text_sidecar(&name) {
                         fs::write(tmp.join(&name), norm(&fs::read_to_string(p)?, target))?;
                         files.push((name, String::new()));
                     } else {
